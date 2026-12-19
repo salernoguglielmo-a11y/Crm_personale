@@ -1,0 +1,14 @@
+{
+  "name": "CRM Personale",
+  "short_name": "CRM",
+  "description": "Contatti, attività, progetti e diario in un unico posto.",
+  "lang": "it",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f4f0",
+  "theme_color": "#1d3557",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

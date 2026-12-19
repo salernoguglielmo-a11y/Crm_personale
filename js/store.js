@@ -1,0 +1,474 @@
+/* CRM Personale — archivio dati.
+ * Tutti i dati vivono in un unico oggetto JSON salvato nel localStorage del browser.
+ * createStore(storage) accetta qualunque oggetto con getItem/setItem (utile nei test). */
+(function (root) {
+  'use strict';
+
+  const U = (typeof module === 'object' && module.exports) ? require('./utils.js') : root.CRMUtils;
+
+  const STORAGE_KEY = 'crm-personale';
+  const SCHEMA_VERSION = 1;
+  const COLLECTIONS = ['contacts', 'tasks', 'projects', 'interactions'];
+
+  const LABELS = {
+    taskStatus: { todo: 'Da fare', doing: 'In corso', waiting: 'In attesa', done: 'Fatto' },
+    priority: { high: 'Alta', medium: 'Media', low: 'Bassa' },
+    projectStatus: {
+      idea: 'Idea', active: 'Attivo', paused: 'In pausa', done: 'Completato', archived: 'Archiviato',
+    },
+    category: {
+      cliente: 'Cliente', partner: 'Partner', fornitore: 'Fornitore', collega: 'Collega',
+      istituzione: 'Istituzione', amico: 'Amici e famiglia', altro: 'Altro',
+    },
+    interactionType: {
+      call: 'Chiamata', email: 'Email', meeting: 'Incontro', message: 'Messaggio', event: 'Evento', note: 'Nota',
+    },
+  };
+
+  const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+
+  /* Intestazioni CSV riconosciute all'import (italiano, inglese, export Google/Outlook). */
+  const CSV_HEADERS = {
+    firstName: ['nome', 'first name', 'given name', 'firstname', 'nome proprio'],
+    lastName: ['cognome', 'last name', 'family name', 'lastname', 'surname'],
+    fullName: ['nome completo', 'name', 'full name', 'display name', 'nominativo'],
+    company: ['azienda', 'organizzazione', 'societa', 'ente', 'company', 'organization',
+      'organization name', 'organization 1 - name'],
+    role: ['ruolo', 'qualifica', 'job title', 'title', 'position', 'organization title',
+      'organization 1 - title'],
+    email: ['email', 'e-mail', 'mail', 'email address', 'e-mail address', 'e-mail 1 - value', 'email 1'],
+    phone: ['telefono', 'cellulare', 'tel', 'phone', 'mobile', 'mobile phone', 'phone number',
+      'phone 1 - value', 'primary phone'],
+    city: ['citta', 'localita', 'city', 'address 1 - city', 'home city', 'business city'],
+    category: ['categoria', 'category'],
+    tags: ['tag', 'tags', 'etichette', 'labels', 'group membership'],
+    website: ['sito', 'sito web', 'website', 'web', 'url', 'website 1 - value', 'web page'],
+    linkedin: ['linkedin'],
+    notes: ['note', 'nota', 'notes'],
+    birthday: ['compleanno', 'data di nascita', 'birthday'],
+  };
+
+  function emptyDb() {
+    return {
+      version: SCHEMA_VERSION,
+      contacts: [],
+      tasks: [],
+      projects: [],
+      interactions: [],
+      meta: { createdAt: new Date().toISOString(), lastBackupAt: null },
+    };
+  }
+
+  /** Porta dati di qualunque provenienza (import, versioni precedenti) alla forma attesa. */
+  function normalizeDb(raw) {
+    const db = emptyDb();
+    if (!raw || typeof raw !== 'object') return db;
+    for (const c of COLLECTIONS) {
+      db[c] = Array.isArray(raw[c]) ? raw[c].filter((x) => x && typeof x === 'object' && x.id) : [];
+    }
+    db.meta = { ...db.meta, ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) };
+    db.contacts.forEach((c) => { c.tags = U.parseTags(c.tags); });
+    db.projects.forEach((p) => {
+      p.tags = U.parseTags(p.tags);
+      p.contactIds = Array.isArray(p.contactIds) ? p.contactIds : [];
+      p.links = Array.isArray(p.links) ? p.links.filter((l) => l && l.url) : [];
+    });
+    db.tasks.forEach((t) => { if (!LABELS.taskStatus[t.status]) t.status = 'todo'; });
+    return db;
+  }
+
+  function createStore(storage) {
+    let db = load();
+    const listeners = new Set();
+    const now = () => new Date().toISOString();
+
+    function load() {
+      let raw = null;
+      try {
+        raw = storage ? storage.getItem(STORAGE_KEY) : null;
+        return raw ? normalizeDb(JSON.parse(raw)) : emptyDb();
+      } catch (err) {
+        // Non sovrascrivere mai dati illeggibili: ne conserviamo una copia.
+        console.error('CRM: dati non leggibili, copia di sicurezza salvata', err);
+        try { storage.setItem(`${STORAGE_KEY}:illeggibile-${Date.now()}`, raw); } catch (e) { /* ignora */ }
+        return emptyDb();
+      }
+    }
+
+    function persist() {
+      if (storage) storage.setItem(STORAGE_KEY, JSON.stringify(db));
+      listeners.forEach((fn) => fn());
+    }
+
+    function subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    }
+
+    /* ---------- CRUD ---------- */
+
+    function all(coll) { return db[coll]; }
+
+    function get(coll, id) { return db[coll].find((x) => x.id === id) || null; }
+
+    function save(coll, data) {
+      const list = db[coll];
+      const idx = data.id ? list.findIndex((x) => x.id === data.id) : -1;
+      let item;
+      if (idx >= 0) {
+        item = { ...list[idx], ...data, updatedAt: now() };
+        list[idx] = item;
+      } else {
+        item = { ...data, id: data.id || U.uid(), createdAt: now(), updatedAt: now() };
+        list.push(item);
+      }
+      if (coll === 'tasks') {
+        if (item.status === 'done' && !item.completedAt) item.completedAt = now();
+        if (item.status !== 'done') item.completedAt = null;
+      }
+      if (coll === 'contacts') item.tags = U.parseTags(item.tags);
+      if (coll === 'projects') {
+        item.tags = U.parseTags(item.tags);
+        item.contactIds = item.contactIds || [];
+        item.links = item.links || [];
+      }
+      persist();
+      return item;
+    }
+
+    /** Quanti elementi collegati verrebbero toccati eliminando un elemento. */
+    function removalImpact(coll, id) {
+      if (coll === 'projects') {
+        return {
+          tasks: db.tasks.filter((t) => t.projectId === id).length,
+          interactions: db.interactions.filter((i) => i.projectId === id && !i.contactId).length,
+        };
+      }
+      if (coll === 'contacts') {
+        return {
+          tasks: 0,
+          interactions: db.interactions.filter((i) => i.contactId === id && !i.projectId).length,
+        };
+      }
+      return { tasks: 0, interactions: 0 };
+    }
+
+    function remove(coll, id) {
+      db[coll] = db[coll].filter((x) => x.id !== id);
+      if (coll === 'contacts') {
+        db.tasks.forEach((t) => { if (t.contactId === id) t.contactId = ''; });
+        db.projects.forEach((p) => { p.contactIds = p.contactIds.filter((c) => c !== id); });
+        db.interactions = db.interactions.filter((i) => !(i.contactId === id && !i.projectId));
+        db.interactions.forEach((i) => { if (i.contactId === id) i.contactId = ''; });
+      }
+      if (coll === 'projects') {
+        db.tasks = db.tasks.filter((t) => t.projectId !== id);
+        db.interactions = db.interactions.filter((i) => !(i.projectId === id && !i.contactId));
+        db.interactions.forEach((i) => { if (i.projectId === id) i.projectId = ''; });
+      }
+      persist();
+    }
+
+    /** Registra un'interazione e aggiorna il follow-up del contatto:
+     *  - con nextFollowUp indicato, diventa la nuova data di follow-up;
+     *  - senza, un follow-up già arrivato a scadenza viene considerato fatto e azzerato. */
+    function logInteraction(data, nextFollowUp) {
+      const item = save('interactions', data);
+      const c = item.contactId ? get('contacts', item.contactId) : null;
+      if (c) {
+        if (U.isISODate(nextFollowUp)) save('contacts', { id: c.id, followUpDate: nextFollowUp });
+        else if (U.isISODate(c.followUpDate) && c.followUpDate <= item.date) save('contacts', { id: c.id, followUpDate: '' });
+      }
+      return item;
+    }
+
+    /* ---------- Query ---------- */
+
+    function contactName(c) {
+      if (!c) return '';
+      return [c.firstName, c.lastName].filter(Boolean).join(' ') || c.company || 'Senza nome';
+    }
+
+    function sortContacts(list) {
+      return list.slice().sort((a, b) => contactName(a).localeCompare(contactName(b), 'it'));
+    }
+
+    function byDateDesc(a, b) {
+      return (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '');
+    }
+
+    function interactionsFor({ contactId, projectId } = {}) {
+      return db.interactions
+        .filter((i) => (!contactId || i.contactId === contactId) && (!projectId || i.projectId === projectId))
+        .sort(byDateDesc);
+    }
+
+    function lastInteractionDate(contactId) {
+      let last = '';
+      for (const i of db.interactions) if (i.contactId === contactId && i.date > last) last = i.date;
+      return last || null;
+    }
+
+    /** Quando ricontattare: la data esplicita o, se impostata, la cadenza dall'ultimo contatto. */
+    function followUpOf(c) {
+      const candidates = [];
+      if (U.isISODate(c.followUpDate)) candidates.push({ due: c.followUpDate, reason: 'date' });
+      const cadence = Number(c.cadenceDays);
+      if (cadence > 0) {
+        const base = lastInteractionDate(c.id) || (c.createdAt ? U.toISO(new Date(c.createdAt)) : U.today());
+        candidates.push({ due: U.addDays(base, cadence), reason: 'cadence' });
+      }
+      candidates.sort((a, b) => a.due.localeCompare(b.due));
+      return candidates[0] || null;
+    }
+
+    function followUps(ref = U.today(), horizonDays = 7) {
+      const limit = U.addDays(ref, horizonDays);
+      return db.contacts
+        .map((c) => ({ contact: c, ...followUpOf(c) }))
+        .filter((x) => x.due && x.due <= limit)
+        .sort((a, b) => a.due.localeCompare(b.due));
+    }
+
+    function compareTasks(a, b) {
+      const da = a.due || '9999-99-99';
+      const dbb = b.due || '9999-99-99';
+      return da.localeCompare(dbb)
+        || (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1)
+        || (a.createdAt || '').localeCompare(b.createdAt || '');
+    }
+
+    function tasksFor({ contactId, projectId, open } = {}) {
+      return db.tasks
+        .filter((t) => (!contactId || t.contactId === contactId)
+          && (!projectId || t.projectId === projectId)
+          && (open === undefined || (t.status !== 'done') === open))
+        .sort(compareTasks);
+    }
+
+    function projectStats(projectId, ref = U.today()) {
+      const tasks = db.tasks.filter((t) => t.projectId === projectId);
+      const done = tasks.filter((t) => t.status === 'done').length;
+      const overdue = tasks.filter((t) => t.status !== 'done' && t.due && t.due < ref).length;
+      return {
+        total: tasks.length,
+        done,
+        open: tasks.length - done,
+        overdue,
+        progress: tasks.length ? Math.round((done / tasks.length) * 100) : 0,
+      };
+    }
+
+    function projectsOfContact(contactId) {
+      return db.projects.filter((p) => p.contactIds.includes(contactId)
+        || db.tasks.some((t) => t.projectId === p.id && t.contactId === contactId));
+    }
+
+    function upcomingBirthdays(ref = U.today(), horizonDays = 30) {
+      const limit = U.addDays(ref, horizonDays);
+      return db.contacts
+        .filter((c) => U.isISODate(c.birthday))
+        .map((c) => ({ contact: c, date: U.nextAnniversary(c.birthday, ref) }))
+        .filter((x) => x.date <= limit)
+        .sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    function allTags() {
+      const set = new Map();
+      for (const c of db.contacts) for (const t of c.tags) set.set(t.toLowerCase(), t);
+      return [...set.values()].sort((a, b) => a.localeCompare(b, 'it'));
+    }
+
+    function search(query, limit = 6) {
+      if (!U.norm(query)) return { contacts: [], projects: [], tasks: [] };
+      return {
+        contacts: sortContacts(db.contacts.filter((c) => U.matches(query, contactName(c), c.company,
+          c.role, c.email, c.phone, c.city, c.tags, c.notes))).slice(0, limit),
+        projects: db.projects.filter((p) => U.matches(query, p.name, p.description, p.tags)).slice(0, limit),
+        tasks: db.tasks.filter((t) => U.matches(query, t.title, t.notes)).sort(compareTasks).slice(0, limit),
+      };
+    }
+
+    function isEmpty() {
+      return COLLECTIONS.every((c) => db[c].length === 0);
+    }
+
+    function counts() {
+      return Object.fromEntries(COLLECTIONS.map((c) => [c, db[c].length]));
+    }
+
+    /* ---------- Backup, import ed export ---------- */
+
+    function exportJSON() {
+      return JSON.stringify({ app: 'crm-personale', exportedAt: now(), ...db }, null, 2);
+    }
+
+    function markBackup() {
+      db.meta.lastBackupAt = now();
+      persist();
+    }
+
+    /** mode = 'replace' (sostituisce tutto) | 'merge' (unisce per id, vince la versione più recente). */
+    function importJSON(text, mode = 'merge') {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || !COLLECTIONS.some((c) => Array.isArray(parsed[c]))) {
+        throw new Error('Il file non sembra un backup del CRM.');
+      }
+      const incoming = normalizeDb(parsed);
+      const result = { added: 0, updated: 0 };
+      if (mode === 'replace') {
+        incoming.meta.lastBackupAt = db.meta.lastBackupAt;
+        db = incoming;
+        result.added = COLLECTIONS.reduce((n, c) => n + db[c].length, 0);
+      } else {
+        for (const c of COLLECTIONS) {
+          const byId = new Map(db[c].map((x, i) => [x.id, i]));
+          for (const item of incoming[c]) {
+            if (byId.has(item.id)) {
+              const idx = byId.get(item.id);
+              if ((item.updatedAt || '') > (db[c][idx].updatedAt || '')) {
+                db[c][idx] = item;
+                result.updated++;
+              }
+            } else {
+              db[c].push(item);
+              result.added++;
+            }
+          }
+        }
+      }
+      persist();
+      return result;
+    }
+
+    function contactKey(c) {
+      if (c.email) return 'e:' + c.email.trim().toLowerCase();
+      return 'n:' + U.norm(contactName(c)) + '|' + U.norm(c.company);
+    }
+
+    /** Aggiunge contatti importati evitando i duplicati (stessa email o stesso nome+azienda). */
+    function importContacts(list) {
+      const existing = new Set(db.contacts.map(contactKey));
+      let added = 0;
+      let skipped = 0;
+      const stamp = now();
+      for (const raw of list) {
+        const c = {
+          firstName: '', lastName: '', company: '', role: '', email: '', phone: '', city: '',
+          category: '', website: '', linkedin: '', birthday: '', notes: '', followUpDate: '', cadenceDays: '',
+          ...raw,
+        };
+        c.tags = U.parseTags(c.tags);
+        if (!LABELS.category[c.category]) {
+          const match = Object.entries(LABELS.category)
+            .find(([k, v]) => U.norm(v) === U.norm(c.category) || k === U.norm(c.category));
+          c.category = match ? match[0] : '';
+        }
+        const key = contactKey(c);
+        if (!(c.firstName || c.lastName || c.company) || existing.has(key)) { skipped++; continue; }
+        existing.add(key);
+        db.contacts.push({ ...c, id: U.uid(), createdAt: stamp, updatedAt: stamp });
+        added++;
+      }
+      if (added) persist();
+      return { added, skipped };
+    }
+
+    function contactsFromCSV(text) {
+      const rows = U.parseCSV(text);
+      if (rows.length < 2) return [];
+      const header = rows[0].map((h) => U.norm(h).replace(/[*_]/g, ' ').replace(/\s+/g, ' ').trim());
+      const colFor = {};
+      for (const [field, names] of Object.entries(CSV_HEADERS)) {
+        const idx = header.findIndex((h) => names.includes(h));
+        if (idx >= 0) colFor[field] = idx;
+      }
+      return rows.slice(1).map((r) => {
+        const c = {};
+        for (const [field, idx] of Object.entries(colFor)) c[field] = (r[idx] || '').trim();
+        if (c.fullName && !c.firstName && !c.lastName) {
+          const parts = c.fullName.split(/\s+/);
+          c.firstName = parts.shift();
+          c.lastName = parts.join(' ');
+        }
+        delete c.fullName;
+        if (c.tags) {
+          c.tags = c.tags.split(/:::|,|;/).map((t) => t.replace(/^\*\s*/, '').trim())
+            .filter((t) => t && !/^mycontacts$|^starred$/i.test(t));
+        }
+        if (c.birthday) c.birthday = U.normalizeBirthday(c.birthday);
+        return c;
+      });
+    }
+
+    function contactsCSV() {
+      const header = ['Nome', 'Cognome', 'Azienda', 'Ruolo', 'Email', 'Telefono', 'Città', 'Categoria',
+        'Tag', 'Sito', 'LinkedIn', 'Compleanno', 'Note', 'Ultimo contatto', 'Prossimo follow-up'];
+      const rows = sortContacts(db.contacts).map((c) => [
+        c.firstName, c.lastName, c.company, c.role, c.email, c.phone, c.city,
+        LABELS.category[c.category] || '', c.tags.join(', '), c.website, c.linkedin, c.birthday, c.notes,
+        lastInteractionDate(c.id) || '', (followUpOf(c) || {}).due || '',
+      ]);
+      return U.toCSV([header, ...rows]);
+    }
+
+    function reset() {
+      db = emptyDb();
+      persist();
+    }
+
+    function replaceAll(data) {
+      db = normalizeDb(data);
+      persist();
+    }
+
+    return {
+      LABELS, subscribe, all, get, save, remove, removalImpact, logInteraction,
+      contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
+      tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
+      isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
+      contactsCSV, reset, replaceAll,
+      get meta() { return db.meta; },
+    };
+  }
+
+  /* ---------- Dati di esempio (inventati, con date relative a oggi) ---------- */
+  function demoData(ref = U.today()) {
+    const d = (n) => U.addDays(ref, n);
+    const ts = new Date().toISOString();
+    const base = { createdAt: ts, updatedAt: ts };
+    const contacts = [
+      { id: 'c1', firstName: 'Giulia', lastName: 'Ferraris', company: 'Studio Ferraris & Partners', role: 'Avvocata', email: 'giulia.ferraris@example.com', phone: '+39 333 000 1111', city: 'Milano', category: 'partner', tags: ['legale', 'networking'], website: '', linkedin: '', birthday: U.addDays(ref, 12).replace(/^\d{4}/, '1984'), notes: 'Conosciuta al convegno sul Terzo Settore. Molto disponibile per pareri rapidi.', followUpDate: d(2), cadenceDays: '' },
+      { id: 'c2', firstName: 'Marco', lastName: 'Bellini', company: 'Fondazione Orizzonti', role: 'Direttore generale', email: 'm.bellini@example.org', phone: '+39 347 000 2222', city: 'Torino', category: 'istituzione', tags: ['finanziatore', 'bandi'], website: 'example.org', linkedin: '', birthday: '', notes: 'Interessato a co-finanziare progetti di formazione.', followUpDate: '', cadenceDays: 30 },
+      { id: 'c3', firstName: 'Sara', lastName: 'Conti', company: 'Conti Digital', role: 'Web designer', email: 'sara@example.com', phone: '+39 320 000 3333', city: 'Bologna', category: 'fornitore', tags: ['sito web'], website: '', linkedin: '', birthday: '', notes: '', followUpDate: d(-1), cadenceDays: '' },
+      { id: 'c4', firstName: 'Luca', lastName: 'Moretti', company: 'Moretti Srl', role: 'CEO', email: 'luca.moretti@example.com', phone: '+39 335 000 4444', city: 'Roma', category: 'cliente', tags: ['sponsor'], website: '', linkedin: '', birthday: '', notes: 'Preferisce essere contattato al mattino.', followUpDate: d(5), cadenceDays: 45 },
+      { id: 'c5', firstName: 'Elena', lastName: 'Ricci', company: '', role: '', email: 'elena.ricci@example.com', phone: '', city: 'Napoli', category: 'amico', tags: [], website: '', linkedin: '', birthday: U.addDays(ref, 3).replace(/^\d{4}/, '1990'), notes: '', followUpDate: '', cadenceDays: 60 },
+    ].map((c) => ({ ...base, ...c }));
+    const projects = [
+      { id: 'p1', name: 'Nuovo sito istituzionale', description: 'Rifacimento completo del sito: nuova grafica, sezione progetti e area donazioni.', status: 'active', priority: 'high', startDate: d(-20), dueDate: d(25), contactIds: ['c3'], tags: ['comunicazione'], links: [{ label: 'Bozza grafica', url: 'https://example.com/bozza' }, { label: 'Cartella documenti', url: 'https://example.com/drive' }] },
+      { id: 'p2', name: 'Bando formazione 2027', description: 'Candidatura al bando con la Fondazione come partner finanziatore.', status: 'active', priority: 'medium', startDate: d(-5), dueDate: d(40), contactIds: ['c2', 'c1'], tags: ['bandi'], links: [{ label: 'Testo del bando', url: 'https://example.org/bando' }] },
+      { id: 'p3', name: 'Evento di networking primaverile', description: 'Idea: incontro con partner e sponsor in primavera.', status: 'idea', priority: 'low', startDate: '', dueDate: '', contactIds: ['c4'], tags: ['eventi'], links: [] },
+    ].map((p) => ({ ...base, ...p }));
+    const tasks = [
+      { id: 't1', title: 'Approvare il wireframe della home', notes: '', status: 'doing', priority: 'high', due: d(0), projectId: 'p1', contactId: 'c3' },
+      { id: 't2', title: 'Inviare i testi della sezione "Chi siamo"', notes: '', status: 'todo', priority: 'medium', due: d(-2), projectId: 'p1', contactId: 'c3' },
+      { id: 't3', title: 'Raccogliere le foto per il sito', notes: '', status: 'done', priority: 'low', due: d(-6), projectId: 'p1', contactId: '' },
+      { id: 't4', title: 'Bozza del piano economico', notes: 'Usare il modello dello scorso anno.', status: 'todo', priority: 'high', due: d(4), projectId: 'p2', contactId: '' },
+      { id: 't5', title: 'Lettera di partenariato dalla Fondazione', notes: '', status: 'waiting', priority: 'medium', due: d(10), projectId: 'p2', contactId: 'c2' },
+      { id: 't6', title: 'Verificare la clausola di riservatezza', notes: '', status: 'todo', priority: 'medium', due: d(1), projectId: 'p2', contactId: 'c1' },
+      { id: 't7', title: 'Rinnovare l\'abbonamento al dominio', notes: '', status: 'todo', priority: 'low', due: d(15), projectId: '', contactId: '' },
+    ].map((t) => ({ ...base, completedAt: t.status === 'done' ? ts : null, ...t }));
+    const interactions = [
+      { id: 'i1', type: 'meeting', date: d(-3), contactId: 'c3', projectId: 'p1', summary: 'Revisione della prima proposta grafica: ok i colori, da rivedere il menu.' },
+      { id: 'i2', type: 'call', date: d(-8), contactId: 'c2', projectId: 'p2', summary: 'Disponibile come partner. Attende la bozza del progetto entro fine mese.' },
+      { id: 'i3', type: 'email', date: d(-15), contactId: 'c1', projectId: '', summary: 'Inviato il contratto da rivedere.' },
+      { id: 'i4', type: 'note', date: d(-5), contactId: '', projectId: 'p2', summary: 'Kick-off interno: definiti obiettivi e calendario della candidatura.' },
+      { id: 'i5', type: 'message', date: d(-50), contactId: 'c4', projectId: '', summary: 'Auguri e proposta di sentirci per l\'evento di primavera.' },
+    ].map((i) => ({ ...base, ...i }));
+    return { version: SCHEMA_VERSION, contacts, projects, tasks, interactions, meta: { createdAt: ts, lastBackupAt: null } };
+  }
+
+  const API = { createStore, normalizeDb, emptyDb, demoData, LABELS, STORAGE_KEY };
+  if (typeof module === 'object' && module.exports) module.exports = API;
+  else root.CRMStore = API;
+})(typeof window !== 'undefined' ? window : globalThis);

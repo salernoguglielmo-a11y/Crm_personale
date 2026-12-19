@@ -1,0 +1,427 @@
+/* CRM Personale — avvio, navigazione e gestione degli eventi. */
+(function (root) {
+  'use strict';
+
+  const U = root.CRMUtils;
+  const UI = root.CRMUI;
+  const CRM = (root.CRM = root.CRM || {});
+
+  /* ---------- Archivio ---------- */
+
+  function pickStorage() {
+    try {
+      const k = '__crm_test__';
+      localStorage.setItem(k, k);
+      localStorage.removeItem(k);
+      return localStorage;
+    } catch (e) {
+      const mem = new Map();
+      setTimeout(() => UI.toast('Il browser non consente il salvataggio: i dati andranno persi alla chiusura.', 'error'), 500);
+      return { getItem: (key) => (mem.has(key) ? mem.get(key) : null), setItem: (key, v) => mem.set(key, String(v)) };
+    }
+  }
+
+  CRM.STORAGE_KEY = root.CRMStore.STORAGE_KEY;
+  const store = (CRM.store = root.CRMStore.createStore(pickStorage()));
+  const V = CRM.views;
+  const F = CRM.forms;
+  const state = CRM.viewState;
+
+  /* ---------- Navigazione ---------- */
+
+  const view = document.getElementById('view');
+  let current = { page: 'dashboard', id: null };
+
+  const ROUTES = {
+    '': { page: 'dashboard', title: 'Home', nav: 'home' },
+    contatti: { page: 'contacts', title: 'Contatti', nav: 'contatti' },
+    attivita: { page: 'tasks', title: 'Attività', nav: 'attivita' },
+    progetti: { page: 'projects', title: 'Progetti', nav: 'progetti' },
+    diario: { page: 'diary', title: 'Diario', nav: 'diario' },
+    dati: { page: 'data', title: 'Dati', nav: 'dati' },
+  };
+
+  function parseHash() {
+    const parts = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/').filter(Boolean);
+    const route = ROUTES[parts[0] || ''] || ROUTES[''];
+    return { ...route, id: parts[1] || null };
+  }
+
+  function renderPage(r) {
+    switch (r.page) {
+      case 'contacts': return r.id ? V.contactDetail(r.id) : V.contactsPage.render();
+      case 'tasks': return V.tasksPage.render();
+      case 'projects': return r.id ? V.projectDetail(r.id) : V.projectsPage.render();
+      case 'diary': return V.diaryPage.render();
+      case 'data': return V.dataPage();
+      default: return V.dashboard();
+    }
+  }
+
+  function pageTitle(r) {
+    if (r.id && r.page === 'contacts') { const c = store.get('contacts', r.id); if (c) return store.contactName(c); }
+    if (r.id && r.page === 'projects') { const p = store.get('projects', r.id); if (p) return p.name; }
+    return r.title;
+  }
+
+  /** Ridisegna la pagina corrente; keepScroll mantiene la posizione (aggiornamenti dei dati). */
+  function render(keepScroll = false) {
+    const r = parseHash();
+    const changed = r.page !== current.page || r.id !== current.id;
+    current = r;
+    const scroll = window.scrollY;
+    const focusedFilter = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
+    view.innerHTML = renderPage(r);
+    document.title = `${pageTitle(r)} · CRM Personale`;
+    document.querySelectorAll('[data-nav]').forEach((a) => {
+      const on = a.dataset.nav === r.nav;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    if (keepScroll && !changed) window.scrollTo(0, scroll);
+    else window.scrollTo(0, 0);
+    if (focusedFilter) {
+      const el = view.querySelector(`[data-filter="${focusedFilter}"]`);
+      if (el) el.focus();
+    }
+  }
+
+  function refreshList() {
+    const pages = { contacts: V.contactsPage, tasks: V.tasksPage, projects: V.projectsPage, diary: V.diaryPage };
+    const page = pages[current.page];
+    const list = document.getElementById('list');
+    if (page && list && !current.id) list.innerHTML = page.list();
+  }
+
+  window.addEventListener('hashchange', () => { closeSearch(); render(false); });
+  store.subscribe(() => render(true));
+
+  /* ---------- Azioni (delegazione degli eventi) ---------- */
+
+  function ctx(el) {
+    return {
+      id: el.dataset.id || '',
+      contactId: el.dataset.contact || '',
+      projectId: el.dataset.project || '',
+    };
+  }
+
+  const actions = {
+    'new-contact': () => F.contact(null),
+    'edit-contact': (el) => F.contact(el.dataset.id),
+    'new-task': (el) => {
+      const { contactId, projectId } = ctx(el);
+      const defaults = { contactId, projectId };
+      if (el.dataset.status) defaults.status = el.dataset.status;
+      if (el.dataset.due) defaults.due = el.dataset.due;
+      if (!projectId && current.page === 'projects' && current.id) defaults.projectId = current.id;
+      if (!contactId && current.page === 'contacts' && current.id) defaults.contactId = current.id;
+      F.task(null, defaults);
+    },
+    'edit-task': (el) => F.task(el.dataset.id),
+    'toggle-task': (el) => {
+      const t = store.get('tasks', el.dataset.id);
+      if (!t) return;
+      const done = t.status !== 'done';
+      store.save('tasks', { id: t.id, status: done ? 'done' : 'todo' });
+      if (done) UI.toast('Attività completata');
+    },
+    'new-project': () => F.project(null),
+    'edit-project': (el) => F.project(el.dataset.id),
+    'log-interaction': (el) => {
+      const { contactId, projectId } = ctx(el);
+      const defaults = { contactId, projectId };
+      if (!contactId && !projectId && current.id) {
+        if (current.page === 'contacts') defaults.contactId = current.id;
+        if (current.page === 'projects') defaults.projectId = current.id;
+      }
+      F.interaction(null, defaults);
+    },
+    'edit-interaction': (el) => F.interaction(el.dataset.id),
+    'followup-in': (el) => {
+      const due = U.addDays(U.today(), Number(el.dataset.days));
+      store.save('contacts', { id: el.dataset.id, followUpDate: due });
+      UI.toast(`Follow-up fissato per ${U.fmtDate(due)}`);
+    },
+    'followup-clear': (el) => {
+      store.save('contacts', { id: el.dataset.id, followUpDate: '' });
+      UI.toast('Follow-up annullato');
+    },
+    'task-view': (el) => {
+      state.tasks.view = el.dataset.view;
+      CRM.savePrefs();
+      render(true);
+    },
+    'quick-add': () => openQuickMenu(),
+    'export-json': exportJSON,
+    'import-json': importJSON,
+    'export-csv': () => {
+      UI.download(`contatti-${U.today()}.csv`, '\uFEFF' + store.contactsCSV(), 'text/csv');
+      UI.toast('Contatti esportati');
+    },
+    'import-contacts': importContacts,
+    'load-demo': async () => {
+      if (!store.isEmpty()) {
+        const ok = await UI.confirm('I dati di esempio sostituiranno tutti i dati attuali. Continuare?', { okLabel: 'Carica esempio', danger: true });
+        if (!ok) return;
+      }
+      store.replaceAll(root.CRMStore.demoData());
+      location.hash = '#/';
+      UI.toast('Dati di esempio caricati');
+    },
+    reset: async () => {
+      const ok = await UI.confirm('Cancellare tutti i contatti, le attività, i progetti e il diario da questo browser? L\'operazione non si può annullare.', { okLabel: 'Cancella tutto', danger: true, title: 'Cancella tutti i dati' });
+      if (!ok) return;
+      store.reset();
+      location.hash = '#/';
+      UI.toast('Tutti i dati sono stati cancellati');
+    },
+  };
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    // Un link dentro un elemento cliccabile (es. una scheda) ha la precedenza.
+    const link = e.target.closest('a[href]');
+    if (link && link !== el && el.contains(link)) return;
+    const fn = actions[el.dataset.action];
+    if (!fn) return;
+    if (el.tagName === 'A') e.preventDefault();
+    if (el.dataset.action !== 'quick-add') closeQuickMenu();
+    try {
+      fn(el, e);
+    } catch (err) {
+      console.error(err);
+      UI.toast(UI.storageErrorMessage(err), 'error');
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const el = e.target;
+    if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('article[data-action]')) {
+      e.preventDefault();
+      el.click();
+    }
+  });
+
+  // Filtri: aggiornano solo l'elenco, senza perdere il focus.
+  view.addEventListener('input', (e) => {
+    const key = e.target.dataset.filter;
+    if (!key) return;
+    const [page, field] = key.split('.');
+    state[page][field] = e.target.value;
+    refreshList();
+  });
+
+  view.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.filter && el.tagName === 'SELECT') return; // già gestito da 'input'
+    if (el.dataset.change === 'project-status') {
+      store.save('projects', { id: el.dataset.id, status: el.value });
+      UI.toast(`Stato: ${store.LABELS.projectStatus[el.value]}`);
+    }
+  });
+
+  // Aggiunta rapida di attività (pagine di progetto e contatto).
+  view.addEventListener('submit', (e) => {
+    const form = e.target.closest('[data-quick-task]');
+    if (!form) return;
+    e.preventDefault();
+    const title = form.elements.title.value.trim();
+    if (!title) { form.elements.title.focus(); return; }
+    store.save('tasks', {
+      title,
+      due: form.elements.due.value || '',
+      status: 'todo',
+      priority: 'medium',
+      projectId: form.dataset.project || '',
+      contactId: form.dataset.contact || '',
+      notes: '',
+    });
+    UI.toast('Attività aggiunta');
+    const again = view.querySelector('[data-quick-task] input[name="title"]');
+    if (again) again.focus();
+  });
+
+  /* ---------- Bacheca: trascina e rilascia ---------- */
+
+  let dragId = null;
+  view.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('[data-drag-task]');
+    if (!card) return;
+    dragId = card.dataset.dragTask;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+    card.classList.add('dragging');
+  });
+  view.addEventListener('dragend', (e) => {
+    const card = e.target.closest('[data-drag-task]');
+    if (card) card.classList.remove('dragging');
+    view.querySelectorAll('.drop-over').forEach((c) => c.classList.remove('drop-over'));
+    dragId = null;
+  });
+  view.addEventListener('dragover', (e) => {
+    const col = e.target.closest('[data-drop-status]');
+    if (!col || !dragId) return;
+    e.preventDefault();
+    view.querySelectorAll('.drop-over').forEach((c) => c !== col && c.classList.remove('drop-over'));
+    col.classList.add('drop-over');
+  });
+  view.addEventListener('drop', (e) => {
+    const col = e.target.closest('[data-drop-status]');
+    if (!col || !dragId) return;
+    e.preventDefault();
+    const t = store.get('tasks', dragId);
+    if (t && t.status !== col.dataset.dropStatus) {
+      store.save('tasks', { id: t.id, status: col.dataset.dropStatus });
+    }
+  });
+
+  /* ---------- Menu "Nuovo" ---------- */
+
+  const quickMenu = document.getElementById('quick-menu');
+  function openQuickMenu() {
+    quickMenu.hidden = !quickMenu.hidden;
+    if (!quickMenu.hidden) quickMenu.querySelector('button').focus();
+  }
+  function closeQuickMenu() {
+    if (quickMenu && !quickMenu.hidden) quickMenu.hidden = true;
+  }
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('.quick-add-wrap')) closeQuickMenu();
+    if (!e.target.closest('.search')) closeSearch();
+  });
+
+  /* ---------- Ricerca globale ---------- */
+
+  const searchInput = document.getElementById('global-search');
+  const searchBox = document.getElementById('search-results');
+
+  function closeSearch() {
+    searchBox.hidden = true;
+  }
+
+  function renderSearch() {
+    const q = searchInput.value;
+    if (!U.norm(q)) { closeSearch(); return; }
+    const r = store.search(q);
+    const section = (title, items) => (items.length ? `<div class="sr-group"><h4>${title}</h4>${items.join('')}</div>` : '');
+    const html = section('Contatti', r.contacts.map((c) => `<a class="sr-item" href="#/contatti/${c.id}">${V.avatar(store.contactName(c), 'sm')}<span>${U.esc(store.contactName(c))}<small class="muted">${U.esc(c.company || c.email || '')}</small></span></a>`))
+      + section('Progetti', r.projects.map((p) => `<a class="sr-item" href="#/progetti/${p.id}">${UI.icon('folder')}<span>${U.esc(p.name)}<small class="muted">${U.esc(store.LABELS.projectStatus[p.status] || '')}</small></span></a>`))
+      + section('Attività', r.tasks.map((t) => `<button type="button" class="sr-item" data-action="edit-task" data-id="${t.id}">${UI.icon('check')}<span>${U.esc(t.title)}<small class="muted">${U.esc(store.LABELS.taskStatus[t.status])}${t.due ? ' · ' + U.esc(U.fmtDate(t.due)) : ''}</small></span></button>`));
+    searchBox.innerHTML = html || `<p class="sr-empty">Nessun risultato per "${U.esc(q)}"</p>`;
+    searchBox.hidden = false;
+  }
+
+  searchInput.addEventListener('input', renderSearch);
+  searchInput.addEventListener('focus', renderSearch);
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { searchInput.value = ''; closeSearch(); searchInput.blur(); }
+    if (e.key === 'Enter') {
+      const first = searchBox.querySelector('.sr-item');
+      if (first) { first.click(); searchInput.value = ''; closeSearch(); searchInput.blur(); }
+    }
+    if (e.key === 'ArrowDown') {
+      const first = searchBox.querySelector('.sr-item');
+      if (first) { e.preventDefault(); first.focus(); }
+    }
+  });
+  searchBox.addEventListener('keydown', (e) => {
+    const items = [...searchBox.querySelectorAll('.sr-item')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); items[i + 1].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? items[i - 1] : searchInput).focus(); }
+    if (e.key === 'Escape') { closeSearch(); searchInput.focus(); }
+  });
+  searchBox.addEventListener('click', (e) => {
+    if (e.target.closest('.sr-item')) { searchInput.value = ''; closeSearch(); }
+  });
+
+  /* ---------- Scorciatoie da tastiera ---------- */
+
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable) return;
+    if (document.body.classList.contains('modal-open')) return;
+    if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
+    if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openQuickMenu(); }
+    if (e.key === 'Escape') closeQuickMenu();
+  });
+
+  /* ---------- Import / export ---------- */
+
+  function exportJSON() {
+    UI.download(`crm-backup-${U.today()}.json`, store.exportJSON());
+    store.markBackup();
+    UI.toast('Backup esportato');
+  }
+
+  async function importJSON() {
+    const file = await UI.pickFile('.json,application/json');
+    if (!file) return;
+    let mode = 'merge';
+    if (!store.isEmpty()) {
+      mode = await new Promise((resolve) => {
+        let chosen = null;
+        const m = UI.openModal({
+          title: 'Importa backup',
+          body: `<p>Come vuoi importare <strong>${U.esc(file.name)}</strong>?</p>
+            <ul class="choice-help">
+              <li><strong>Unisci</strong>: aggiunge gli elementi nuovi e aggiorna quelli modificati più di recente nel backup.</li>
+              <li><strong>Sostituisci</strong>: cancella i dati attuali e li rimpiazza con quelli del backup.</li>
+            </ul>`,
+          footer: `<button type="button" class="btn" data-close>Annulla</button>
+            <button type="button" class="btn danger" data-mode="replace">Sostituisci</button>
+            <button type="button" class="btn primary" data-mode="merge">Unisci</button>`,
+          onClose: () => resolve(chosen),
+        });
+        m.el.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+          chosen = b.dataset.mode;
+          m.close();
+        }));
+      });
+      if (!mode) return;
+    }
+    try {
+      const r = store.importJSON(file.text, mode);
+      UI.toast(mode === 'replace' ? 'Backup ripristinato' : (r.added || r.updated ? `Nuovi elementi: ${r.added}, aggiornati: ${r.updated}` : 'Nessuna novità: i dati erano già aggiornati'));
+    } catch (err) {
+      console.error(err);
+      UI.toast(err instanceof SyntaxError ? 'Il file non è un JSON valido.' : (err.message || 'Importazione non riuscita'), 'error');
+    }
+  }
+
+  async function importContacts() {
+    const file = await UI.pickFile('.csv,.vcf,.vcard,text/csv,text/vcard');
+    if (!file) return;
+    const isVcf = /\.vcf$|\.vcard$/i.test(file.name) || /BEGIN:VCARD/i.test(file.text.slice(0, 2000));
+    const list = isVcf ? U.parseVCards(file.text) : store.contactsFromCSV(file.text);
+    if (!list.length) {
+      UI.toast('Nessun contatto riconosciuto nel file. Per i CSV servono intestazioni come Nome, Cognome, Email.', 'warn');
+      return;
+    }
+    const r = store.importContacts(list);
+    UI.toast(`${r.added === 1 ? 'Importato 1 contatto' : `Importati ${r.added} contatti`}${r.skipped ? `, ${r.skipped} saltati (duplicati o vuoti)` : ''}`);
+    if (r.added) location.hash = '#/contatti';
+  }
+
+  /* ---------- Avvio ---------- */
+
+  document.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => {
+    closeQuickMenu();
+    const kind = b.dataset.quick;
+    if (kind === 'contact') F.contact(null);
+    if (kind === 'task') actions['new-task'](b);
+    if (kind === 'project') F.project(null);
+    if (kind === 'interaction') actions['log-interaction'](b);
+  }));
+
+  render(false);
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker non registrato', err));
+    });
+  }
+})(window);

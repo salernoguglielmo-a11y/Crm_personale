@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+# Backup ed export personali: non vanno nel repository
+crm-backup-*.json
+contatti-*.csv
+*.vcf

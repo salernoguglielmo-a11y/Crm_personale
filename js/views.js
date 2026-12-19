@@ -1,0 +1,768 @@
+/* CRM Personale — pagine dell'applicazione. Ogni pagina restituisce HTML;
+ * le pagine con filtri espongono anche list() per aggiornare solo l'elenco. */
+(function (root) {
+  'use strict';
+
+  const U = root.CRMUtils;
+  const UI = root.CRMUI;
+  const CRM = (root.CRM = root.CRM || {});
+  const S = () => CRM.store;
+  const L = () => CRM.store.LABELS;
+  const esc = U.esc;
+  const icon = UI.icon;
+
+  const PREFS_KEY = 'crm-personale:preferenze';
+  let savedPrefs = {};
+  try { savedPrefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { savedPrefs = {}; }
+
+  const state = (CRM.viewState = {
+    contacts: { q: '', category: '', tag: '', sort: 'name' },
+    tasks: { q: '', status: 'open', priority: '', projectId: '', view: savedPrefs.taskView === 'board' ? 'board' : 'list' },
+    projects: { q: '', status: 'current' },
+    diary: { q: '', type: '' },
+  });
+
+  CRM.savePrefs = function savePrefs() {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ taskView: state.tasks.view })); } catch (e) { /* ignora */ }
+  };
+
+  const TYPE_ICON = { call: 'phone', email: 'mail', meeting: 'users', message: 'chat', event: 'calendar', note: 'book' };
+  const PROJECT_ORDER = { active: 0, paused: 1, idea: 2, done: 3, archived: 4 };
+  const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+
+  /* ---------- Componenti ---------- */
+
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  function avatar(name, size = '') {
+    return `<span class="avatar ${size}" style="--h:${U.hue(name)}" aria-hidden="true">${esc(U.initials(name))}</span>`;
+  }
+
+  function contactChip(id) {
+    const c = S().get('contacts', id);
+    return c ? `<a class="chip" href="#/contatti/${c.id}">${avatar(S().contactName(c), 'xs')}${esc(S().contactName(c))}</a>` : '';
+  }
+
+  function projectChip(id) {
+    const p = S().get('projects', id);
+    return p ? `<a class="chip chip-project" href="#/progetti/${p.id}">${icon('folder')}${esc(p.name)}</a>` : '';
+  }
+
+  function dueChip(due, done = false) {
+    if (!due) return '';
+    const t = U.today();
+    let cls = '';
+    if (!done) {
+      if (due < t) cls = 'overdue';
+      else if (due === t) cls = 'today';
+      else if (U.daysBetween(t, due) <= 3) cls = 'soon';
+    }
+    return `<span class="due ${cls}" title="${esc(U.fmtDate(due))}">${icon('calendar')}${esc(U.relDate(due))}</span>`;
+  }
+
+  function priorityTag(p) {
+    if (!p || !L().priority[p]) return '';
+    return `<span class="prio prio-${p}" title="Priorità ${esc(L().priority[p].toLowerCase())}">${esc(L().priority[p])}</span>`;
+  }
+
+  function badge(kind, key) {
+    const map = kind === 'task' ? L().taskStatus : L().projectStatus;
+    return `<span class="badge ${kind}-${key}">${esc(map[key] || key)}</span>`;
+  }
+
+  function categoryBadge(cat) {
+    return cat && L().category[cat] ? `<span class="badge cat-${cat}">${esc(L().category[cat])}</span>` : '';
+  }
+
+  function tagList(tags) {
+    return (tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+  }
+
+  function progress(pct, label = '') {
+    return `<div class="progress-wrap">
+        <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+        ${label ? `<span class="progress-label">${label}</span>` : ''}
+      </div>`;
+  }
+
+  function taskRow(t, { showProject = true, showContact = true } = {}) {
+    const done = t.status === 'done';
+    return `<li class="task ${done ? 'is-done' : ''}">
+        <input type="checkbox" class="task-check" data-action="toggle-task" data-id="${t.id}" ${done ? 'checked' : ''}
+          aria-label="${done ? 'Riapri' : 'Completa'}: ${esc(t.title)}">
+        <div class="task-main">
+          <button type="button" class="task-title" data-action="edit-task" data-id="${t.id}">${esc(t.title)}</button>
+          <div class="meta">
+            ${!done && t.status !== 'todo' ? badge('task', t.status) : ''}
+            ${!done && t.priority === 'high' ? priorityTag('high') : ''}
+            ${dueChip(t.due, done)}
+            ${showProject && t.projectId ? projectChip(t.projectId) : ''}
+            ${showContact && t.contactId ? contactChip(t.contactId) : ''}
+          </div>
+        </div>
+      </li>`;
+  }
+
+  function taskList(tasks, opts) {
+    return `<ul class="tasks">${tasks.map((t) => taskRow(t, opts)).join('')}</ul>`;
+  }
+
+  function quickTask({ projectId = '', contactId = '' }) {
+    return `<form class="quick-add" data-quick-task data-project="${esc(projectId)}" data-contact="${esc(contactId)}">
+        <input name="title" type="text" placeholder="Aggiungi un'attività e premi Invio" aria-label="Nuova attività" autocomplete="off">
+        <input name="due" type="date" aria-label="Scadenza">
+        <button type="submit" class="btn small">${icon('plus')}<span class="sr-only">Aggiungi</span></button>
+      </form>`;
+  }
+
+  function interactionItem(i, { showContact = true, showProject = true } = {}) {
+    const typeLabel = L().interactionType[i.type] || 'Nota';
+    return `<li class="tl-item">
+        <span class="tl-icon type-${esc(i.type)}">${icon(TYPE_ICON[i.type] || 'chat')}</span>
+        <div class="tl-body">
+          <div class="tl-head">
+            <strong>${esc(typeLabel)}</strong>
+            <span class="muted" title="${esc(U.fmtDate(i.date))}">${esc(U.relDate(i.date))}</span>
+            ${showContact && i.contactId ? contactChip(i.contactId) : ''}
+            ${showProject && i.projectId ? projectChip(i.projectId) : ''}
+            <button type="button" class="icon-btn tl-edit" data-action="edit-interaction" data-id="${i.id}" aria-label="Modifica voce">${icon('edit')}</button>
+          </div>
+          <p class="tl-text">${esc(i.summary)}</p>
+        </div>
+      </li>`;
+  }
+
+  function timeline(items, opts) {
+    return `<ul class="timeline">${items.map((i) => interactionItem(i, opts)).join('')}</ul>`;
+  }
+
+  function empty(iconName, title, text = '', actions = '') {
+    return `<div class="empty">
+        <div class="empty-icon">${icon(iconName)}</div>
+        <h3>${esc(title)}</h3>
+        ${text ? `<p>${esc(text)}</p>` : ''}
+        ${actions ? `<div class="empty-actions">${actions}</div>` : ''}
+      </div>`;
+  }
+
+  function cardHead(title, actions = '') {
+    return `<header class="card-head"><h2>${title}</h2>${actions ? `<div class="card-actions">${actions}</div>` : ''}</header>`;
+  }
+
+  function select(filterKey, value, options, label) {
+    return `<select data-filter="${filterKey}" aria-label="${esc(label)}">${options.map(([v, l]) => (
+      `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`
+    )).join('')}</select>`;
+  }
+
+  function notFound(title, back, backLabel) {
+    return `<a class="back" href="${back}">${icon('back')} ${esc(backLabel)}</a>
+      ${empty('alert', title, 'Potrebbe essere stato eliminato.')}`;
+  }
+
+  function backupBanner() {
+    const s = S();
+    const last = s.meta.lastBackupAt;
+    const days = last ? U.daysBetween(U.toISO(new Date(last)), U.today()) : null;
+    if (last && days < 14) return '';
+    const msg = last
+      ? `L'ultimo backup risale a ${days} giorni fa.`
+      : 'Non hai ancora esportato un backup dei tuoi dati.';
+    return `<div class="banner">
+        ${icon('alert')}
+        <p><strong>${esc(msg)}</strong> I dati sono salvati solo in questo browser: un backup ti protegge se cancelli la cronologia o cambi dispositivo.</p>
+        <button type="button" class="btn small" data-action="export-json">${icon('download')} Esporta ora</button>
+      </div>`;
+  }
+
+  /* ---------- Dashboard ---------- */
+
+  function welcome() {
+    return `<section class="welcome">
+        <div class="welcome-mark">${icon('users')}</div>
+        <h1>Il tuo CRM personale</h1>
+        <p>Contatti, attività e progetti in un unico posto. Inizia aggiungendo qualcosa oppure importa i contatti che hai già.</p>
+        <div class="welcome-actions">
+          <button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Aggiungi un contatto</button>
+          <button type="button" class="btn" data-action="new-project">${icon('folder')} Crea un progetto</button>
+          <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa contatti (CSV o vCard)</button>
+          <button type="button" class="btn" data-action="import-json">${icon('database')} Ripristina un backup</button>
+        </div>
+        <p class="muted small">Vuoi prima dare un'occhiata? <button type="button" class="link" data-action="load-demo">Carica dati di esempio</button> (potrai cancellarli dalla sezione Dati).</p>
+      </section>`;
+  }
+
+  function stat(label, value, href, iconName, tone = '') {
+    return `<a class="stat ${tone}" href="${href}">
+        <span class="stat-icon">${icon(iconName)}</span>
+        <span class="stat-value">${value}</span>
+        <span class="stat-label">${esc(label)}</span>
+      </a>`;
+  }
+
+  function dashboard() {
+    const s = S();
+    if (s.isEmpty()) return welcome();
+    const t = U.today();
+    const open = s.tasksFor({ open: true });
+    const overdue = open.filter((x) => x.due && x.due < t);
+    const dueToday = open.filter((x) => x.due === t);
+    const week = open.filter((x) => x.due && x.due > t && x.due <= U.addDays(t, 7));
+    const follow = s.followUps(t, 7);
+    const active = s.all('projects').filter((p) => p.status === 'active')
+      .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1));
+    const recent = s.interactionsFor().slice(0, 5);
+    const bdays = s.upcomingBirthdays(t, 30);
+    const h = new Date().getHours();
+    const greet = h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
+
+    const followHtml = follow.length ? `<ul class="people">${follow.map(({ contact: c, due, reason }) => `
+        <li class="person">
+          <a href="#/contatti/${c.id}" class="person-link">${avatar(s.contactName(c))}
+            <span><strong>${esc(s.contactName(c))}</strong>
+            <small class="muted">${reason === 'cadence' ? `ogni ${Number(c.cadenceDays)} giorni` : 'follow-up programmato'}${c.company ? ' · ' + esc(c.company) : ''}</small></span>
+          </a>
+          ${dueChip(due)}
+          <button type="button" class="btn small" data-action="log-interaction" data-contact="${c.id}" title="Registra un contatto avvenuto">Registra</button>
+        </li>`).join('')}</ul>`
+      : '<p class="empty-line">Nessuno da ricontattare nei prossimi 7 giorni.</p>';
+
+    const projectsHtml = active.length ? `<ul class="mini-projects">${active.map((p) => {
+      const st = s.projectStats(p.id);
+      return `<li><a href="#/progetti/${p.id}">
+          <div class="mini-head"><strong>${esc(p.name)}</strong>${p.dueDate ? dueChip(p.dueDate) : ''}</div>
+          ${progress(st.progress, `${st.done}/${st.total}`)}
+        </a></li>`;
+    }).join('')}</ul>` : `<p class="empty-line">Nessun progetto attivo. <button type="button" class="link" data-action="new-project">Creane uno</button></p>`;
+
+    return `
+      <div class="page-head">
+        <div><h1>${greet}</h1><p class="muted">${esc(cap(U.fmtLongDate(t)))}</p></div>
+      </div>
+      ${backupBanner()}
+      <div class="stats">
+        ${stat('Contatti', s.all('contacts').length, '#/contatti', 'users')}
+        ${stat('Attività aperte', open.length, '#/attivita', 'check')}
+        ${stat('Scadute', overdue.length, '#/attivita', 'alert', overdue.length ? 'warn' : '')}
+        ${stat('Progetti attivi', active.length, '#/progetti', 'folder')}
+      </div>
+      <div class="dash-grid">
+        <section class="card span-2">
+          ${cardHead('Oggi', `<button type="button" class="btn small" data-action="new-task" data-due="${t}">${icon('plus')} Attività</button>`)}
+          ${overdue.length || dueToday.length ? `
+            ${overdue.length ? `<h3 class="sub danger-text">Scadute</h3>${taskList(overdue)}` : ''}
+            ${dueToday.length ? `<h3 class="sub">In scadenza oggi</h3>${taskList(dueToday)}` : ''}`
+          : '<p class="empty-line">Niente in scadenza per oggi.</p>'}
+          ${week.length ? `<h3 class="sub">Prossimi 7 giorni</h3>${taskList(week)}` : ''}
+        </section>
+        <section class="card">
+          ${cardHead('Da ricontattare')}
+          ${followHtml}
+        </section>
+        <section class="card">
+          ${cardHead('Progetti attivi', '<a class="btn small ghost" href="#/progetti">Tutti</a>')}
+          ${projectsHtml}
+        </section>
+        <section class="card">
+          ${cardHead('Ultime interazioni', `<button type="button" class="btn small" data-action="log-interaction">${icon('plus')} Registra</button>`)}
+          ${recent.length ? timeline(recent) : '<p class="empty-line">Registra chiamate, incontri e messaggi per ricordare cosa vi siete detti.</p>'}
+        </section>
+        ${bdays.length ? `<section class="card">
+          ${cardHead('Compleanni in arrivo')}
+          <ul class="people">${bdays.map(({ contact: c, date }) => `
+            <li class="person"><a class="person-link" href="#/contatti/${c.id}">${avatar(s.contactName(c))}
+              <span><strong>${esc(s.contactName(c))}</strong><small class="muted">${esc(U.fmtDate(date, false))}</small></span></a>
+              <span class="due ${date === t ? 'today' : ''}">${icon('gift')}${esc(U.relDate(date))}</span></li>`).join('')}</ul>
+        </section>` : ''}
+      </div>`;
+  }
+
+  /* ---------- Contatti ---------- */
+
+  const contactsPage = {
+    render() {
+      const s = S();
+      const st = state.contacts;
+      const total = s.all('contacts').length;
+      return `
+        <div class="page-head">
+          <div><h1>Contatti</h1><p class="muted">${total} ${total === 1 ? 'contatto' : 'contatti'}</p></div>
+          <div class="actions">
+            <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa</button>
+            <button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
+          </div>
+        </div>
+        <div class="filters">
+          <input type="search" data-filter="contacts.q" value="${esc(st.q)}" placeholder="Cerca per nome, azienda, email, tag…" aria-label="Cerca contatti">
+          ${select('contacts.category', st.category, [['', 'Tutte le categorie'], ...Object.entries(L().category)], 'Categoria')}
+          ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
+          ${select('contacts.sort', st.sort, [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']], 'Ordinamento')}
+        </div>
+        <div id="list">${this.list()}</div>`;
+    },
+    list() {
+      const s = S();
+      const st = state.contacts;
+      const all = s.all('contacts');
+      if (!all.length) {
+        return empty('users', 'Nessun contatto', 'Aggiungi le persone con cui lavori o importa la tua rubrica.',
+          `<button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
+           <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa CSV o vCard</button>`);
+      }
+      const rows = all
+        .filter((c) => (!st.category || c.category === st.category)
+          && (!st.tag || c.tags.some((t) => t.toLowerCase() === st.tag.toLowerCase()))
+          && U.matches(st.q, s.contactName(c), c.company, c.role, c.email, c.phone, c.city, c.tags, c.notes))
+        .map((c) => ({ c, last: s.lastInteractionDate(c.id), fu: s.followUpOf(c) }));
+      const byName = (a, b) => s.contactName(a.c).localeCompare(s.contactName(b.c), 'it');
+      const sorters = {
+        name: byName,
+        recent: (a, b) => (b.last || '').localeCompare(a.last || '') || byName(a, b),
+        followup: (a, b) => ((a.fu && a.fu.due) || '9999').localeCompare((b.fu && b.fu.due) || '9999') || byName(a, b),
+        created: (a, b) => (b.c.createdAt || '').localeCompare(a.c.createdAt || ''),
+      };
+      rows.sort(sorters[st.sort] || byName);
+      if (!rows.length) return empty('search', 'Nessun risultato', 'Prova a cambiare i filtri.');
+      return `<div class="table contacts-table">
+          <div class="tr th"><span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span></div>
+          ${rows.map(({ c, last, fu }) => `
+            <a class="tr" href="#/contatti/${c.id}">
+              <span class="cell-name">${avatar(s.contactName(c))}
+                <span><strong>${esc(s.contactName(c))}</strong>
+                <small class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</small></span>
+              </span>
+              <span class="cell-tags">${categoryBadge(c.category)}${tagList(c.tags)}</span>
+              <span class="cell-muted">${last ? esc(U.relDate(last)) : '<span class="muted">—</span>'}</span>
+              <span>${fu ? dueChip(fu.due) : '<span class="muted">—</span>'}</span>
+            </a>`).join('')}
+        </div>
+        <p class="muted small list-foot">${rows.length} di ${all.length} contatti</p>`;
+    },
+  };
+
+  /** Data estesa tra parentesi, solo se la forma relativa non la mostra già. */
+  function withDate(iso) {
+    return U.relDate(iso) === U.fmtDate(iso, U.parseISO(iso).getFullYear() !== U.parseISO(U.today()).getFullYear())
+      ? '' : ` <small class="muted">${esc(U.fmtDate(iso))}</small>`;
+  }
+
+  function whatsappUrl(phone) {
+    let digits = String(phone || '').replace(/[^\d+]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('+')) digits = digits.slice(1);
+    else if (digits.startsWith('00')) digits = digits.slice(2);
+    else if (/^3\d{8,9}$/.test(digits)) digits = '39' + digits; // cellulare italiano senza prefisso
+    return `https://wa.me/${digits}`;
+  }
+
+  function contactDetail(id) {
+    const s = S();
+    const c = s.get('contacts', id);
+    if (!c) return notFound('Contatto non trovato', '#/contatti', 'Contatti');
+    const name = s.contactName(c);
+    const fu = s.followUpOf(c);
+    const last = s.lastInteractionDate(c.id);
+    const tasks = s.tasksFor({ contactId: id });
+    const openTasks = tasks.filter((t) => t.status !== 'done');
+    const doneTasks = tasks.filter((t) => t.status === 'done');
+    const projects = s.projectsOfContact(id);
+    const history = s.interactionsFor({ contactId: id });
+    const website = U.safeUrl(c.website);
+    const linkedin = U.safeUrl(c.linkedin);
+    const wa = whatsappUrl(c.phone);
+
+    const info = [
+      c.email && ['mail', 'Email', `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`],
+      c.phone && ['phone', 'Telefono', `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a>${wa ? ` · <a href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}`],
+      c.city && ['pin', 'Città', esc(c.city)],
+      website && ['globe', 'Sito', `<a href="${esc(website)}" target="_blank" rel="noopener">${esc(c.website)}</a>`],
+      linkedin && ['link', 'LinkedIn', `<a href="${esc(linkedin)}" target="_blank" rel="noopener">Profilo</a>`],
+      c.birthday && ['gift', 'Compleanno', esc(U.fmtDate(c.birthday))],
+    ].filter(Boolean);
+
+    return `
+      <a class="back" href="#/contatti">${icon('back')} Contatti</a>
+      <section class="card profile">
+        ${avatar(name, 'lg')}
+        <div class="profile-main">
+          <h1>${esc(name)}</h1>
+          ${c.role || c.company ? `<p class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</p>` : ''}
+          <div class="tags-row">${categoryBadge(c.category)}${tagList(c.tags)}</div>
+        </div>
+        <div class="profile-actions">
+          <button type="button" class="btn primary" data-action="log-interaction" data-contact="${c.id}">${icon('chat')} Registra interazione</button>
+          <button type="button" class="btn" data-action="new-task" data-contact="${c.id}">${icon('plus')} Attività</button>
+          <button type="button" class="btn" data-action="edit-contact" data-id="${c.id}">${icon('edit')} Modifica</button>
+        </div>
+      </section>
+      <div class="detail-grid">
+        <div class="col-main">
+          <section class="card">
+            ${cardHead(`Attività <span class="count">${openTasks.length}</span>`)}
+            ${quickTask({ contactId: c.id })}
+            ${openTasks.length ? taskList(openTasks, { showContact: false }) : '<p class="empty-line">Nessuna attività aperta.</p>'}
+            ${doneTasks.length ? `<details class="done-group"><summary>Completate (${doneTasks.length})</summary>${taskList(doneTasks, { showContact: false })}</details>` : ''}
+          </section>
+          <section class="card">
+            ${cardHead(`Cronologia <span class="count">${history.length}</span>`, `<button type="button" class="btn small" data-action="log-interaction" data-contact="${c.id}">${icon('plus')} Registra</button>`)}
+            ${history.length ? timeline(history, { showContact: false }) : '<p class="empty-line">Ancora nessuna interazione registrata.</p>'}
+          </section>
+        </div>
+        <aside class="col-side">
+          <section class="card">
+            ${cardHead('Follow-up')}
+            <dl class="kv">
+              <dt>Prossimo</dt><dd>${fu ? `${dueChip(fu.due)}${withDate(fu.due)}` : '<span class="muted">Non programmato</span>'}</dd>
+              <dt>Ultimo contatto</dt><dd>${last ? `${esc(U.relDate(last))}${withDate(last)}` : '<span class="muted">—</span>'}</dd>
+              ${Number(c.cadenceDays) > 0 ? `<dt>Frequenza</dt><dd>ogni ${Number(c.cadenceDays)} giorni</dd>` : ''}
+            </dl>
+            <div class="btn-row">
+              <span class="muted small">Rimanda a:</span>
+              <button type="button" class="btn small" data-action="followup-in" data-id="${c.id}" data-days="7">1 sett.</button>
+              <button type="button" class="btn small" data-action="followup-in" data-id="${c.id}" data-days="30">1 mese</button>
+              <button type="button" class="btn small" data-action="followup-in" data-id="${c.id}" data-days="90">3 mesi</button>
+              ${c.followUpDate ? `<button type="button" class="btn small ghost" data-action="followup-clear" data-id="${c.id}">Annulla</button>` : ''}
+            </div>
+          </section>
+          ${info.length ? `<section class="card">
+            ${cardHead('Recapiti')}
+            <ul class="info-list">${info.map(([ic, label, html]) => `<li>${icon(ic)}<div><small class="muted">${label}</small><div>${html}</div></div></li>`).join('')}</ul>
+          </section>` : ''}
+          <section class="card">
+            ${cardHead('Progetti')}
+            ${projects.length ? `<ul class="link-list">${projects.map((p) => `<li><a href="#/progetti/${p.id}">${icon('folder')}<span>${esc(p.name)}</span>${badge('project', p.status)}</a></li>`).join('')}</ul>`
+              : '<p class="empty-line">Non coinvolto in nessun progetto.</p>'}
+          </section>
+          ${c.notes ? `<section class="card">${cardHead('Note')}<p class="prewrap">${esc(c.notes)}</p></section>` : ''}
+        </aside>
+      </div>`;
+  }
+
+  /* ---------- Attività ---------- */
+
+  function groupTasks(tasks) {
+    const t = U.today();
+    const in7 = U.addDays(t, 7);
+    const groups = [
+      ['Scadute', 'danger-text', (x) => x.due && x.due < t],
+      ['Oggi', '', (x) => x.due === t],
+      ['Prossimi 7 giorni', '', (x) => x.due && x.due > t && x.due <= in7],
+      ['Più avanti', '', (x) => x.due && x.due > in7],
+      ['Senza scadenza', '', (x) => !x.due],
+    ];
+    const open = tasks.filter((x) => x.status !== 'done');
+    const done = tasks.filter((x) => x.status === 'done')
+      .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+    const out = groups.map(([label, cls, fn]) => ({ label, cls, items: open.filter(fn) })).filter((g) => g.items.length);
+    if (done.length) out.push({ label: 'Completate', cls: 'muted', items: done });
+    return out;
+  }
+
+  const tasksPage = {
+    render() {
+      const st = state.tasks;
+      const projects = S().all('projects').slice().sort((a, b) => a.name.localeCompare(b.name, 'it'));
+      return `
+        <div class="page-head">
+          <div><h1>Attività</h1><p class="muted">${S().tasksFor({ open: true }).length} aperte</p></div>
+          <div class="actions">
+            <div class="seg" role="group" aria-label="Vista">
+              <button type="button" class="${st.view === 'list' ? 'on' : ''}" data-action="task-view" data-view="list" aria-pressed="${st.view === 'list'}">${icon('list')} Elenco</button>
+              <button type="button" class="${st.view === 'board' ? 'on' : ''}" data-action="task-view" data-view="board" aria-pressed="${st.view === 'board'}">${icon('board')} Bacheca</button>
+            </div>
+            <button type="button" class="btn primary" data-action="new-task">${icon('plus')} Nuova attività</button>
+          </div>
+        </div>
+        <div class="filters">
+          <input type="search" data-filter="tasks.q" value="${esc(st.q)}" placeholder="Cerca attività…" aria-label="Cerca attività">
+          ${st.view === 'list' ? select('tasks.status', st.status, [['open', 'Aperte'], ['all', 'Tutte'], ...Object.entries(L().taskStatus)], 'Stato') : ''}
+          ${select('tasks.priority', st.priority, [['', 'Tutte le priorità'], ...Object.entries(L().priority)], 'Priorità')}
+          ${select('tasks.projectId', st.projectId, [['', 'Tutti i progetti'], ['__none', 'Senza progetto'], ...projects.map((p) => [p.id, p.name])], 'Progetto')}
+        </div>
+        <div id="list">${this.list()}</div>`;
+    },
+    filtered(ignoreStatus) {
+      const st = state.tasks;
+      return S().all('tasks').filter((t) => {
+        if (!ignoreStatus) {
+          if (st.status === 'open' && t.status === 'done') return false;
+          if (!['open', 'all'].includes(st.status) && t.status !== st.status) return false;
+        }
+        if (st.priority && t.priority !== st.priority) return false;
+        if (st.projectId === '__none' && t.projectId) return false;
+        if (st.projectId && st.projectId !== '__none' && t.projectId !== st.projectId) return false;
+        return U.matches(st.q, t.title, t.notes);
+      }).sort(S().compareTasks);
+    },
+    list() {
+      if (!S().all('tasks').length) {
+        return empty('check', 'Nessuna attività', 'Annota le cose da fare, collegale a progetti e persone e tieni d\'occhio le scadenze.',
+          `<button type="button" class="btn primary" data-action="new-task">${icon('plus')} Nuova attività</button>`);
+      }
+      if (state.tasks.view === 'board') return board(this.filtered(true));
+      const groups = groupTasks(this.filtered(false));
+      if (!groups.length) return empty('check', 'Tutto fatto!', 'Nessuna attività corrisponde ai filtri.');
+      return groups.map((g) => `<section class="card task-group">
+          ${cardHead(`<span class="${g.cls}">${esc(g.label)}</span> <span class="count">${g.items.length}</span>`)}
+          ${taskList(g.items)}
+        </section>`).join('');
+    },
+  };
+
+  function board(tasks, { projectId = '' } = {}) {
+    const cols = Object.entries(L().taskStatus);
+    return `<div class="board">${cols.map(([status, label]) => {
+      let items = tasks.filter((t) => t.status === status);
+      let more = 0;
+      if (status === 'done') {
+        items = items.sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+        more = Math.max(0, items.length - 15);
+        items = items.slice(0, 15);
+      }
+      return `<div class="board-col" data-drop-status="${status}">
+          <header><span class="dot st-${status}"></span>${esc(label)} <span class="count">${items.length + more}</span></header>
+          <div class="board-cards">
+            ${items.map((t) => `<article class="board-card ${t.status === 'done' ? 'is-done' : ''}" draggable="true" data-drag-task="${t.id}" data-action="edit-task" data-id="${t.id}" tabindex="0">
+                <p>${esc(t.title)}</p>
+                <div class="meta">${priorityTag(t.priority === 'high' ? 'high' : '')}${dueChip(t.due, t.status === 'done')}${!projectId && t.projectId ? projectChip(t.projectId) : ''}${t.contactId ? contactChip(t.contactId) : ''}</div>
+              </article>`).join('')}
+            ${more ? `<p class="muted small">…e altre ${more}</p>` : ''}
+          </div>
+          ${status !== 'done' ? `<button type="button" class="board-add" data-action="new-task" data-status="${status}" data-project="${esc(projectId)}">${icon('plus')} Aggiungi</button>` : ''}
+        </div>`;
+    }).join('')}</div>`;
+  }
+
+  /* ---------- Progetti ---------- */
+
+  const projectsPage = {
+    render() {
+      const st = state.projects;
+      return `
+        <div class="page-head">
+          <div><h1>Progetti</h1><p class="muted">${S().all('projects').filter((p) => p.status === 'active').length} attivi su ${S().all('projects').length}</p></div>
+          <div class="actions"><button type="button" class="btn primary" data-action="new-project">${icon('plus')} Nuovo progetto</button></div>
+        </div>
+        <div class="filters">
+          <input type="search" data-filter="projects.q" value="${esc(st.q)}" placeholder="Cerca progetti…" aria-label="Cerca progetti">
+          ${select('projects.status', st.status, [['current', 'In corso (attivi, in pausa, idee)'], ['all', 'Tutti'], ...Object.entries(L().projectStatus)], 'Stato')}
+        </div>
+        <div id="list">${this.list()}</div>`;
+    },
+    list() {
+      const s = S();
+      const st = state.projects;
+      const all = s.all('projects');
+      if (!all.length) {
+        return empty('folder', 'Nessun progetto', 'Raccogli qui i progetti che segui: obiettivi, attività, persone coinvolte, documenti e diario.',
+          `<button type="button" class="btn primary" data-action="new-project">${icon('plus')} Nuovo progetto</button>`);
+      }
+      const list = all.filter((p) => {
+        if (st.status === 'current' && !['active', 'paused', 'idea'].includes(p.status)) return false;
+        if (!['current', 'all'].includes(st.status) && p.status !== st.status) return false;
+        return U.matches(st.q, p.name, p.description, p.tags);
+      }).sort((a, b) => (PROJECT_ORDER[a.status] ?? 9) - (PROJECT_ORDER[b.status] ?? 9)
+        || (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1)
+        || (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+      if (!list.length) return empty('search', 'Nessun progetto trovato', 'Prova a cambiare i filtri.');
+      return `<div class="project-grid">${list.map((p) => {
+        const stats = s.projectStats(p.id);
+        const people = p.contactIds.map((id) => s.get('contacts', id)).filter(Boolean);
+        return `<a class="card project-card status-${p.status}" href="#/progetti/${p.id}">
+            <div class="pc-head"><h3>${esc(p.name)}</h3>${badge('project', p.status)}</div>
+            ${p.description ? `<p class="pc-desc">${esc(p.description)}</p>` : ''}
+            ${progress(stats.progress, stats.total ? `${stats.done}/${stats.total} attività` : 'nessuna attività')}
+            <div class="pc-foot">
+              <div class="meta">${priorityTag(p.priority)}${p.dueDate ? dueChip(p.dueDate, p.status === 'done') : ''}${stats.overdue ? `<span class="due overdue">${stats.overdue} scadut${stats.overdue === 1 ? 'a' : 'e'}</span>` : ''}</div>
+              <div class="avatars">${people.slice(0, 4).map((c) => avatar(s.contactName(c), 'sm')).join('')}${people.length > 4 ? `<span class="avatar sm more">+${people.length - 4}</span>` : ''}</div>
+            </div>
+          </a>`;
+      }).join('')}</div>`;
+    },
+  };
+
+  function projectDetail(id) {
+    const s = S();
+    const p = s.get('projects', id);
+    if (!p) return notFound('Progetto non trovato', '#/progetti', 'Progetti');
+    const stats = s.projectStats(id);
+    const tasks = s.tasksFor({ projectId: id });
+    const people = p.contactIds.map((cid) => s.get('contacts', cid)).filter(Boolean);
+    const journal = s.interactionsFor({ projectId: id });
+    const order = ['doing', 'todo', 'waiting'];
+    const done = tasks.filter((t) => t.status === 'done');
+
+    return `
+      <a class="back" href="#/progetti">${icon('back')} Progetti</a>
+      <section class="card project-hero">
+        <div class="ph-top">
+          <div>
+            <h1>${esc(p.name)}</h1>
+            <div class="meta">
+              ${priorityTag(p.priority)}
+              ${p.startDate ? `<span class="muted small">Dal ${esc(U.fmtDate(p.startDate))}</span>` : ''}
+              ${p.dueDate ? `<span class="muted small">Scadenza</span> ${dueChip(p.dueDate, p.status === 'done')}` : ''}
+              ${tagList(p.tags)}
+            </div>
+          </div>
+          <div class="profile-actions">
+            <select class="status-select" data-change="project-status" data-id="${p.id}" aria-label="Stato del progetto">
+              ${Object.entries(L().projectStatus).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+            </select>
+            <button type="button" class="btn" data-action="edit-project" data-id="${p.id}">${icon('edit')} Modifica</button>
+          </div>
+        </div>
+        ${progress(stats.progress, `${stats.progress}%`)}
+        <div class="ph-stats">
+          <span><strong>${stats.open}</strong> aperte</span>
+          <span><strong>${stats.done}</strong> completate</span>
+          ${stats.overdue ? `<span class="danger-text"><strong>${stats.overdue}</strong> scadute</span>` : ''}
+          <span><strong>${journal.length}</strong> ${journal.length === 1 ? 'voce' : 'voci'} di diario</span>
+        </div>
+      </section>
+      <div class="detail-grid">
+        <div class="col-main">
+          <section class="card">
+            ${cardHead(`Attività <span class="count">${stats.open}</span>`, `<button type="button" class="btn small" data-action="new-task" data-project="${p.id}">${icon('plus')} Dettagliata</button>`)}
+            ${quickTask({ projectId: p.id })}
+            ${order.map((st) => {
+              const items = tasks.filter((t) => t.status === st);
+              return items.length ? `<h3 class="sub"><span class="dot st-${st}"></span>${esc(L().taskStatus[st])}</h3>${taskList(items, { showProject: false })}` : '';
+            }).join('')}
+            ${!stats.open ? '<p class="empty-line">Nessuna attività aperta.</p>' : ''}
+            ${done.length ? `<details class="done-group"><summary>Completate (${done.length})</summary>${taskList(done, { showProject: false })}</details>` : ''}
+          </section>
+          <section class="card">
+            ${cardHead('Diario del progetto', `<button type="button" class="btn small" data-action="log-interaction" data-project="${p.id}">${icon('plus')} Nuova voce</button>`)}
+            ${journal.length ? timeline(journal, { showProject: false }) : '<p class="empty-line">Annota decisioni, riunioni e aggiornamenti: avrai la storia del progetto sempre a portata di mano.</p>'}
+          </section>
+        </div>
+        <aside class="col-side">
+          <section class="card">
+            ${cardHead('Descrizione')}
+            ${p.description ? `<p class="prewrap">${esc(p.description)}</p>` : '<p class="empty-line">Nessuna descrizione.</p>'}
+          </section>
+          <section class="card">
+            ${cardHead('Risorse e link', `<button type="button" class="btn small ghost" data-action="edit-project" data-id="${p.id}">Gestisci</button>`)}
+            ${p.links.length ? `<ul class="link-list">${p.links.map((l) => {
+              const url = U.safeUrl(l.url);
+              return `<li>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${icon('link')}<span>${esc(l.label || l.url)}</span></a>` : `<span class="plain">${icon('link')}<span>${esc(l.label || l.url)}</span></span>`}</li>`;
+            }).join('')}</ul>` : '<p class="empty-line">Aggiungi documenti, cartelle condivise, repository…</p>'}
+          </section>
+          <section class="card">
+            ${cardHead(`Persone coinvolte <span class="count">${people.length}</span>`, `<button type="button" class="btn small ghost" data-action="edit-project" data-id="${p.id}">Gestisci</button>`)}
+            ${people.length ? `<ul class="people">${people.map((c) => `
+              <li class="person"><a class="person-link" href="#/contatti/${c.id}">${avatar(s.contactName(c))}
+                <span><strong>${esc(s.contactName(c))}</strong><small class="muted">${esc([c.role, c.company].filter(Boolean).join(' · '))}</small></span></a>
+                <button type="button" class="icon-btn" data-action="log-interaction" data-contact="${c.id}" data-project="${p.id}" title="Registra interazione" aria-label="Registra interazione con ${esc(s.contactName(c))}">${icon('chat')}</button>
+              </li>`).join('')}</ul>` : '<p class="empty-line">Nessuno collegato.</p>'}
+          </section>
+        </aside>
+      </div>`;
+  }
+
+  /* ---------- Diario ---------- */
+
+  const diaryPage = {
+    render() {
+      const st = state.diary;
+      return `
+        <div class="page-head">
+          <div><h1>Diario</h1><p class="muted">Tutte le interazioni e le note, in ordine cronologico</p></div>
+          <div class="actions"><button type="button" class="btn primary" data-action="log-interaction">${icon('plus')} Nuova voce</button></div>
+        </div>
+        <div class="filters">
+          <input type="search" data-filter="diary.q" value="${esc(st.q)}" placeholder="Cerca nel diario…" aria-label="Cerca nel diario">
+          ${select('diary.type', st.type, [['', 'Tutti i tipi'], ...Object.entries(L().interactionType)], 'Tipo')}
+        </div>
+        <div id="list">${this.list()}</div>`;
+    },
+    list() {
+      const s = S();
+      const st = state.diary;
+      const all = s.interactionsFor();
+      if (!all.length) {
+        return empty('book', 'Il diario è vuoto', 'Registra chiamate, incontri, email e note: ritroverai tutto qui e nelle schede di contatti e progetti.',
+          `<button type="button" class="btn primary" data-action="log-interaction">${icon('plus')} Nuova voce</button>`);
+      }
+      const items = all.filter((i) => (!st.type || i.type === st.type) && U.matches(st.q, i.summary,
+        s.contactName(s.get('contacts', i.contactId)), (s.get('projects', i.projectId) || {}).name));
+      if (!items.length) return empty('search', 'Nessuna voce trovata', 'Prova a cambiare i filtri.');
+      const months = [];
+      for (const i of items) {
+        const key = (i.date || '').slice(0, 7);
+        if (!months.length || months[months.length - 1].key !== key) months.push({ key, items: [] });
+        months[months.length - 1].items.push(i);
+      }
+      return months.map((m) => `<section class="card">
+          ${cardHead(esc(m.key ? U.monthLabel(m.key + '-01') : 'Senza data') + ` <span class="count">${m.items.length}</span>`)}
+          ${timeline(m.items)}
+        </section>`).join('');
+    },
+  };
+
+  /* ---------- Dati ---------- */
+
+  function dataPage() {
+    const s = S();
+    const n = s.counts();
+    const last = s.meta.lastBackupAt;
+    let size = 0;
+    try { size = (localStorage.getItem(CRM.STORAGE_KEY) || '').length; } catch (e) { size = 0; }
+    return `
+      <div class="page-head"><div><h1>Dati e backup</h1><p class="muted">I dati restano nel tuo browser, su questo dispositivo. Nessun server, nessun account.</p></div></div>
+      <div class="data-grid">
+        <section class="card">
+          ${cardHead('Riepilogo')}
+          <dl class="kv">
+            <dt>Contatti</dt><dd>${n.contacts}</dd>
+            <dt>Attività</dt><dd>${n.tasks}</dd>
+            <dt>Progetti</dt><dd>${n.projects}</dd>
+            <dt>Voci di diario</dt><dd>${n.interactions}</dd>
+            <dt>Spazio usato</dt><dd>${(size / 1024).toFixed(1)} KB</dd>
+            <dt>Ultimo backup</dt><dd>${last ? esc(U.fmtDate(U.toISO(new Date(last)))) : '<span class="danger-text">mai</span>'}</dd>
+          </dl>
+        </section>
+        <section class="card">
+          ${cardHead('Backup completo')}
+          <p>Salva tutto in un file <code>.json</code>. Conservalo in un posto sicuro (es. cloud personale): ti serve per ripristinare i dati o spostarli su un altro dispositivo.</p>
+          <div class="btn-row">
+            <button type="button" class="btn primary" data-action="export-json">${icon('download')} Esporta backup</button>
+            <button type="button" class="btn" data-action="import-json">${icon('upload')} Importa backup</button>
+          </div>
+        </section>
+        <section class="card">
+          ${cardHead('Rubrica')}
+          <p>Importa contatti da un file <strong>CSV</strong> (es. esportato da Google Contatti, Outlook o Excel) o <strong>vCard</strong> (<code>.vcf</code>, dalla rubrica del telefono). I duplicati vengono saltati.</p>
+          <div class="btn-row">
+            <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa contatti</button>
+            <button type="button" class="btn" data-action="export-csv">${icon('download')} Esporta contatti in CSV</button>
+          </div>
+        </section>
+        <section class="card">
+          ${cardHead('Dati di esempio')}
+          <p>Carica alcuni contatti, progetti e attività inventati per provare l'app. Sostituiscono i dati attuali.</p>
+          <div class="btn-row"><button type="button" class="btn" data-action="load-demo">Carica esempio</button></div>
+        </section>
+        <section class="card danger-zone">
+          ${cardHead('Cancella tutto')}
+          <p>Elimina tutti i dati da questo browser. Esporta prima un backup se potrebbero servirti.</p>
+          <div class="btn-row"><button type="button" class="btn danger" data-action="reset">${icon('trash')} Cancella tutti i dati</button></div>
+        </section>
+        <section class="card">
+          ${cardHead('Scorciatoie')}
+          <dl class="kv shortcuts">
+            <dt><kbd>/</kbd></dt><dd>Cerca</dd>
+            <dt><kbd>N</kbd></dt><dd>Nuovo elemento</dd>
+            <dt><kbd>Ctrl</kbd> + <kbd>Invio</kbd></dt><dd>Salva il modulo aperto</dd>
+            <dt><kbd>Esc</kbd></dt><dd>Chiudi la finestra</dd>
+          </dl>
+        </section>
+      </div>`;
+  }
+
+  CRM.views = {
+    dashboard, contactsPage, contactDetail, tasksPage, projectsPage, projectDetail, diaryPage, dataPage,
+    avatar, projectChip, contactChip, dueChip,
+  };
+})(window);
