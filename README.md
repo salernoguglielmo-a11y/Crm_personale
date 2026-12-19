@@ -10,6 +10,7 @@ Si può usare dal computer e dal telefono (installabile come app) e funziona anc
 | --- | --- |
 | **Home** | Il quadro della giornata: attività scadute e di oggi, i prossimi 7 giorni, chi ricontattare, progetti attivi con avanzamento, ultime interazioni, compleanni in arrivo. |
 | **Contatti** | Rubrica con categoria, tag, recapiti (link diretti a email, telefono e WhatsApp), note. Ogni scheda mostra attività, progetti e cronologia delle interazioni con quella persona. |
+| **Gestione rapida** | Seleziona più contatti con le caselle per cambiare categoria, aggiungere o togliere tag, esportarli, unirli o eliminarli insieme. Ogni riga ha azioni dirette (email, chiamata, modifica, elimina). L'app segnala i **possibili duplicati** (stessa email, telefono o nome) e li unisce in una sola scheda spostando attività e cronologia. |
 | **Follow-up** | Per ogni contatto puoi fissare una data per risentirlo oppure una frequenza ("ogni 30 giorni"): la Home ti avvisa quando è ora. Registrando un'interazione il follow-up scaduto si chiude da solo. |
 | **Attività** | Cose da fare con stato (da fare, in corso, in attesa, fatto), priorità, scadenza, progetto e contatto collegati. Vista a elenco raggruppata per scadenza oppure a **bacheca** con trascinamento. |
 | **Progetti** | Archivio dei progetti che segui: stato, priorità, date, obiettivi, avanzamento calcolato dalle attività, persone coinvolte, **risorse e link** (documenti, cartelle condivise, repository…) e un **diario del progetto**. |
@@ -17,8 +18,13 @@ Si può usare dal computer e dal telefono (installabile come app) e funziona anc
 | **Sincronizzazione** | Gli stessi dati su computer, telefono e tablet tramite un tuo repository GitHub privato: le modifiche si caricano da sole pochi secondi dopo averle fatte e si scaricano quando apri l'app. Ogni salvataggio è un commit, quindi hai lo storico completo delle versioni. |
 | **Dati** | Backup e ripristino completo (JSON), import di contatti da CSV (Google Contatti, Outlook, Excel) o vCard (`.vcf`, rubrica del telefono), export CSV, dati di esempio. |
 
+Eliminare è immediato, senza finestre di conferma: contatti, attività, progetti e voci di diario si eliminano con
+un clic e per qualche secondo compare **Annulla** (oppure <kbd>Ctrl</kbd>+<kbd>Z</kbd>), che ripristina tutto, anche
+gli elementi collegati e anche sugli altri dispositivi sincronizzati. Lo stesso vale per unioni e modifiche in blocco.
+
 Altre comodità: ricerca globale (tasto <kbd>/</kbd>), menu "Nuovo" (tasto <kbd>N</kbd>), aggiunta rapida di attività
-dalle schede di progetti e contatti, <kbd>Ctrl</kbd>+<kbd>Invio</kbd> per salvare, tema chiaro/scuro automatico.
+dalle schede di progetti e contatti, "Elimina completate" nelle attività, <kbd>Ctrl</kbd>+<kbd>Invio</kbd> per salvare,
+<kbd>Esc</kbd> per chiudere o deselezionare, tema chiaro/scuro automatico.
 
 ## Come si usa
 
