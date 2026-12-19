@@ -278,6 +278,64 @@
       return token.items.length;
     }
 
+    /* ---------- Raggruppamenti ---------- */
+
+    const GROUP_BY = {
+      category: 'Categoria', company: 'Azienda / ente', tag: 'Tag', city: 'Città', letter: 'Iniziale',
+      followup: 'Follow-up', recency: 'Ultimo contatto',
+    };
+
+    /** Divide un elenco (già ordinato) di contatti in gruppi { key, label, items }.
+     *  Con "tag" un contatto compare in ogni gruppo dei suoi tag. I gruppi "senza…" vanno in fondo. */
+    function groupContacts(list, by, ref = U.today()) {
+      if (!GROUP_BY[by]) return [{ key: '', label: '', items: list.slice() }];
+      const groups = new Map();
+      const put = (c, key, label, rank = 0) => {
+        if (!groups.has(key)) groups.set(key, { key, label, rank, items: [] });
+        groups.get(key).items.push(c);
+      };
+      const catOrder = Object.keys(LABELS.category);
+      const byText = (c, field, none) => {
+        const v = String(c[field] || '').trim();
+        if (v) put(c, 'k:' + U.norm(v), v); else put(c, '', none, 99);
+      };
+      for (const c of list) {
+        if (by === 'category') {
+          if (LABELS.category[c.category]) put(c, c.category, LABELS.category[c.category], catOrder.indexOf(c.category));
+          else put(c, '', 'Senza categoria', 99);
+        } else if (by === 'company') byText(c, 'company', 'Senza azienda');
+        else if (by === 'city') byText(c, 'city', 'Senza città');
+        else if (by === 'tag') {
+          if (c.tags.length) c.tags.forEach((t) => put(c, 't:' + t.toLowerCase(), t));
+          else put(c, '', 'Senza tag', 99);
+        } else if (by === 'letter') {
+          const ch = U.norm(contactName(c)).charAt(0).toUpperCase();
+          if (/[A-Z]/.test(ch)) put(c, ch, ch); else put(c, '#', '#', 99);
+        } else if (by === 'followup') {
+          const fu = followUpOf(c);
+          const d = fu ? U.daysBetween(ref, fu.due) : null;
+          if (d === null) put(c, 'none', 'Nessun follow-up', 99);
+          else if (d < 0) put(c, 'late', 'Da ricontattare (scaduto)', 0);
+          else if (d <= 7) put(c, 'week', 'Entro 7 giorni', 1);
+          else if (d <= 30) put(c, 'month', 'Entro un mese', 2);
+          else put(c, 'later', 'Più avanti', 3);
+        } else if (by === 'recency') {
+          const last = lastInteractionDate(c.id);
+          const d = last ? U.daysBetween(last, ref) : null;
+          if (d === null) put(c, 'never', 'Mai contattati', 99);
+          else if (d <= 30) put(c, 'm1', 'Negli ultimi 30 giorni', 0);
+          else if (d <= 90) put(c, 'm3', 'Da 1 a 3 mesi fa', 1);
+          else if (d <= 180) put(c, 'm6', 'Da 3 a 6 mesi fa', 2);
+          else put(c, 'old', 'Oltre 6 mesi fa', 3);
+        }
+      }
+      // Per azienda, città e tag i gruppi più numerosi vengono prima: sono i "cluster" più rilevanti.
+      const bySize = ['company', 'city', 'tag'].includes(by);
+      return [...groups.values()]
+        .sort((a, b) => a.rank - b.rank || (bySize ? b.items.length - a.items.length : 0) || a.label.localeCompare(b.label, 'it'))
+        .map(({ key, label, items }) => ({ key, label, items }));
+    }
+
     /* ---------- Duplicati ---------- */
 
     function phoneKey(phone) {
@@ -661,7 +719,7 @@
 
     return {
       LABELS, subscribe, all, get, save, remove, removeMany, updateMany, undoable, restore, removalImpact,
-      findDuplicates, markDistinct, mergeContacts, logInteraction, mergeData, syncPayload, matchesPayload,
+      findDuplicates, markDistinct, mergeContacts, groupContacts, GROUP_BY, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
       tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
       isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
