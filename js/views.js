@@ -16,14 +16,22 @@
   try { savedPrefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { savedPrefs = {}; }
 
   const state = (CRM.viewState = {
-    contacts: { q: '', category: '', tag: '', sort: 'name', selected: new Set() },
+    contacts: {
+      q: '', category: '', tag: '', selected: new Set(), collapsed: new Set(),
+      sort: ['name', 'recent', 'followup', 'created'].includes(savedPrefs.contactSort) ? savedPrefs.contactSort : 'name',
+      group: savedPrefs.contactGroup || '',
+    },
     tasks: { q: '', status: 'open', priority: '', projectId: '', view: savedPrefs.taskView === 'board' ? 'board' : 'list' },
     projects: { q: '', status: 'current' },
     diary: { q: '', type: '' },
   });
 
   CRM.savePrefs = function savePrefs() {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ taskView: state.tasks.view })); } catch (e) { /* ignora */ }
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        taskView: state.tasks.view, contactSort: state.contacts.sort, contactGroup: state.contacts.group,
+      }));
+    } catch (e) { /* ignora */ }
   };
 
   const TYPE_ICON = { call: 'phone', email: 'mail', meeting: 'users', message: 'chat', event: 'calendar', note: 'book' };
@@ -300,8 +308,11 @@
     return `tel:${String(phone || '').replace(/[^\d+]/g, '')}`;
   }
 
+  const CONTACT_SORT = [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']];
+
   const contactsPage = {
     visibleIds: [],
+    groupIds: [],
     render() {
       const s = S();
       const st = state.contacts;
@@ -317,27 +328,20 @@
         <div class="filters">
           <input type="search" data-filter="contacts.q" value="${esc(st.q)}" placeholder="Cerca per nome, azienda, email, tag…" aria-label="Cerca contatti">
           <div class="filter-selects">
-            ${select('contacts.category', st.category, [['', 'Tutte le categorie'], ...Object.entries(L().category)], 'Categoria')}
+            ${select('contacts.group', st.group, [['', 'Nessun raggruppamento'], ...Object.entries(s.GROUP_BY).map(([k, v]) => [k, `Raggruppa: ${v.toLowerCase()}`])], 'Raggruppa')}
             ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
-            ${select('contacts.sort', st.sort, [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']], 'Ordinamento')}
+            ${select('contacts.sort', st.sort, CONTACT_SORT, 'Ordinamento')}
           </div>
         </div>
         <div id="list">${this.list()}</div>
         <div id="bulk">${this.bulkBar()}</div>`;
     },
-    list() {
+    /** Contatti che passano i filtri, nell'ordine scelto. Con skipCategory ignora il filtro di categoria (per i conteggi). */
+    rows({ skipCategory = false } = {}) {
       const s = S();
       const st = state.contacts;
-      const all = s.all('contacts');
-      if (!all.length) {
-        this.visibleIds = [];
-        st.selected.clear();
-        return empty('users', 'Nessun contatto', 'Aggiungi le persone con cui lavori o importa la tua rubrica.',
-          `<button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
-           <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa CSV o vCard</button>`);
-      }
-      const rows = all
-        .filter((c) => (!st.category || c.category === st.category)
+      const rows = s.all('contacts')
+        .filter((c) => (skipCategory || !st.category || (st.category === '__none' ? !L().category[c.category] : c.category === st.category))
           && (!st.tag || c.tags.some((t) => t.toLowerCase() === st.tag.toLowerCase()))
           && U.matches(st.q, s.contactName(c), c.company, c.role, c.email, c.phone, c.city, c.tags, c.notes))
         .map((c) => ({ c, last: s.lastInteractionDate(c.id), fu: s.followUpOf(c) }));
@@ -348,30 +352,40 @@
         followup: (a, b) => ((a.fu && a.fu.due) || '9999').localeCompare((b.fu && b.fu.due) || '9999') || byName(a, b),
         created: (a, b) => (b.c.createdAt || '').localeCompare(a.c.createdAt || ''),
       };
-      rows.sort(sorters[st.sort] || byName);
-      // La selezione vale solo per i contatti visibili: niente eliminazioni "nascoste" dai filtri.
-      this.visibleIds = rows.map((r) => r.c.id);
-      const visible = new Set(this.visibleIds);
-      for (const id of [...st.selected]) if (!visible.has(id)) st.selected.delete(id);
-      const dups = s.findDuplicates();
-      const dupBanner = dups.length ? `<div class="banner banner-info">
-          ${icon('users')}
-          <p><strong>${dups.length === 1 ? 'Un possibile duplicato' : `${dups.length} gruppi di possibili duplicati`}</strong>
-            <span class="hide-sm">tra i contatti: stessa email, stesso telefono o stesso nome.</span></p>
-          <button type="button" class="btn small" data-action="review-duplicates">Rivedi e unisci</button>
-        </div>` : '';
-      if (!rows.length) return dupBanner + empty('search', 'Nessun risultato', 'Prova a cambiare i filtri.');
-      const nSel = st.selected.size;
-      return `${dupBanner}<div class="table contacts-table">
-          <div class="tr th">
-            <span class="cell-check"><input type="checkbox" data-select-all aria-label="Seleziona tutti i contatti visibili"
-              ${nSel && nSel === rows.length ? 'checked' : ''} ${nSel && nSel < rows.length ? 'data-indeterminate' : ''}></span>
-            <span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span><span class="sr-only">Azioni</span>
-          </div>
-          ${rows.map(({ c, last, fu }) => {
-            const name = s.contactName(c);
-            const on = st.selected.has(c.id);
-            return `
+      return rows.sort(sorters[st.sort] || byName);
+    },
+    groups(rows) {
+      const byId = new Map(rows.map((r) => [r.c.id, r]));
+      return S().groupContacts(rows.map((r) => r.c), state.contacts.group)
+        .map((g) => ({ ...g, rows: g.items.map((c) => byId.get(c.id)) }));
+    },
+    /** Ordine dei contatti come appare nell'elenco (serve alle frecce della scheda contatto). */
+    order() {
+      const seen = new Set();
+      for (const g of this.groups(this.rows())) for (const r of g.rows) seen.add(r.c.id);
+      return [...seen];
+    },
+    categoryChips() {
+      const st = state.contacts;
+      const base = this.rows({ skipCategory: true });
+      const counts = {};
+      for (const { c } of base) {
+        const k = L().category[c.category] ? c.category : '__none';
+        counts[k] = (counts[k] || 0) + 1;
+      }
+      const chip = (value, label, n, cls = '') => `<button type="button" class="seg-chip ${cls} ${st.category === value ? 'on' : ''}"
+          data-action="filter-category" data-value="${value}" aria-pressed="${st.category === value}">${esc(label)} <span class="n">${n}</span></button>`;
+      return `<div class="seg-chips" role="group" aria-label="Filtra per categoria">
+          ${chip('', 'Tutti', base.length)}
+          ${Object.entries(L().category).filter(([k]) => counts[k] || st.category === k).map(([k, v]) => chip(k, v, counts[k] || 0, `cat-${k}`)).join('')}
+          ${counts.__none || st.category === '__none' ? chip('__none', 'Senza categoria', counts.__none || 0) : ''}
+        </div>`;
+    },
+    rowHtml({ c, last, fu }) {
+      const s = S();
+      const name = s.contactName(c);
+      const on = state.contacts.selected.has(c.id);
+      return `
             <div class="tr ${on ? 'selected' : ''}" data-row="${c.id}">
               <span class="cell-check"><input type="checkbox" data-select="${c.id}" ${on ? 'checked' : ''} aria-label="Seleziona ${esc(name)}"></span>
               <span class="cell-name">${avatar(name)}
@@ -388,9 +402,65 @@
                 <button type="button" class="icon-btn icon-danger" data-action="delete-contact" data-id="${c.id}" title="Elimina" aria-label="Elimina ${esc(name)}">${icon('trash')}</button>
               </span>
             </div>`;
-          }).join('')}
+    },
+    list() {
+      const s = S();
+      const st = state.contacts;
+      const all = s.all('contacts');
+      if (!all.length) {
+        this.visibleIds = [];
+        this.groupIds = [];
+        st.selected.clear();
+        return empty('users', 'Nessun contatto', 'Aggiungi le persone con cui lavori o importa la tua rubrica.',
+          `<button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
+           <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa CSV o vCard</button>`);
+      }
+      const rows = this.rows();
+      const groups = this.groups(rows);
+      // La selezione vale solo per i contatti visibili: niente eliminazioni "nascoste" dai filtri.
+      this.visibleIds = rows.map((r) => r.c.id);
+      this.groupIds = groups.map((g) => g.rows.map((r) => r.c.id));
+      const visible = new Set(this.visibleIds);
+      for (const id of [...st.selected]) if (!visible.has(id)) st.selected.delete(id);
+      const dups = s.findDuplicates();
+      const dupBanner = dups.length ? `<div class="banner banner-info">
+          ${icon('users')}
+          <p><strong>${dups.length === 1 ? 'Un possibile duplicato' : `${dups.length} gruppi di possibili duplicati`}</strong>
+            <span class="hide-sm">tra i contatti: stessa email, stesso telefono o stesso nome.</span></p>
+          <button type="button" class="btn small" data-action="review-duplicates">Rivedi e unisci</button>
+        </div>` : '';
+      const grouped = !!st.group;
+      const head = `${dupBanner}<div class="list-tools">${this.categoryChips()}
+          ${grouped && groups.length > 1 ? `<span class="group-tools">
+            <button type="button" class="btn small ghost" data-action="groups-collapse" data-mode="all">Comprimi tutti</button>
+            <button type="button" class="btn small ghost" data-action="groups-collapse" data-mode="none">Espandi tutti</button>
+          </span>` : ''}</div>`;
+      if (!rows.length) return head + empty('search', 'Nessun risultato', 'Prova a cambiare i filtri.');
+      const nSel = st.selected.size;
+      const body = groups.map((g, gi) => {
+        if (!grouped) return g.rows.map((r) => this.rowHtml(r)).join('');
+        const ck = `${st.group}:${g.key}`;
+        const closed = st.collapsed.has(ck);
+        const nOn = g.rows.filter((r) => st.selected.has(r.c.id)).length;
+        return `<div class="tr group-head ${closed ? 'collapsed' : ''}">
+            <span class="cell-check"><input type="checkbox" data-select-group="${gi}" aria-label="Seleziona il gruppo ${esc(g.label)}"
+              ${nOn && nOn === g.rows.length ? 'checked' : ''} ${nOn && nOn < g.rows.length ? 'data-indeterminate' : ''}></span>
+            <button type="button" class="group-toggle" data-action="toggle-group" data-key="${esc(ck)}" aria-expanded="${!closed}">
+              ${icon('chevron')}<strong>${esc(g.label)}</strong><span class="count">${g.rows.length}</span>
+            </button>
+          </div>
+          ${closed ? '' : g.rows.map((r) => this.rowHtml(r)).join('')}`;
+      }).join('');
+      const shown = grouped ? `${groups.length} ${groups.length === 1 ? 'gruppo' : 'gruppi'} · ` : '';
+      return `${head}<div class="table contacts-table ${grouped ? 'is-grouped' : ''}">
+          <div class="tr th">
+            <span class="cell-check"><input type="checkbox" data-select-all aria-label="Seleziona tutti i contatti visibili"
+              ${nSel && nSel === rows.length ? 'checked' : ''} ${nSel && nSel < rows.length ? 'data-indeterminate' : ''}></span>
+            <span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span><span class="sr-only">Azioni</span>
+          </div>
+          ${body}
         </div>
-        <p class="muted small list-foot">${rows.length} di ${all.length} contatti · seleziona più righe per modificarle o eliminarle insieme</p>`;
+        <p class="muted small list-foot">${shown}${rows.length} di ${all.length} contatti · seleziona più righe per modificarle o eliminarle insieme</p>`;
     },
     bulkBar() {
       const n = state.contacts.selected.size;
@@ -409,7 +479,7 @@
           <button type="button" class="icon-btn" data-action="bulk-clear" title="Deseleziona (Esc)" aria-label="Deseleziona tutti">${icon('x')}</button>
         </div>`;
     },
-    /** Aggiorna righe, casella "tutti" e barra senza ridisegnare l'elenco (mantiene il focus). */
+    /** Aggiorna righe, caselle "tutti" e di gruppo e barra senza ridisegnare l'elenco (mantiene il focus). */
     updateSelection() {
       const sel = state.contacts.selected;
       document.querySelectorAll('[data-row]').forEach((row) => {
@@ -418,15 +488,45 @@
         const cb = row.querySelector('[data-select]');
         if (cb) cb.checked = on;
       });
+      const mark = (cb, ids) => {
+        const n = ids.filter((id) => sel.has(id)).length;
+        cb.checked = n > 0 && n === ids.length;
+        cb.indeterminate = n > 0 && n < ids.length;
+      };
       const all = document.querySelector('[data-select-all]');
-      if (all) {
-        all.checked = sel.size > 0 && sel.size === this.visibleIds.length;
-        all.indeterminate = sel.size > 0 && sel.size < this.visibleIds.length;
-      }
+      if (all) mark(all, this.visibleIds);
+      document.querySelectorAll('[data-select-group]').forEach((cb) => mark(cb, this.groupIds[Number(cb.dataset.selectGroup)] || []));
       const bulk = document.getElementById('bulk');
       if (bulk) bulk.innerHTML = this.bulkBar();
     },
   };
+
+  /** Contatto precedente e successivo nell'ordine dell'elenco (con filtri, ordinamento e gruppi attuali).
+   *  Se il contatto non rientra nei filtri si usa la rubrica completa in ordine alfabetico. */
+  function contactNeighbors(id) {
+    let order = contactsPage.order();
+    let filtered = order.length < S().all('contacts').length;
+    if (!order.includes(id)) {
+      order = S().sortContacts(S().all('contacts')).map((c) => c.id);
+      filtered = false;
+    }
+    const i = order.indexOf(id);
+    return { index: i, total: order.length, filtered, prev: i > 0 ? order[i - 1] : null, next: i >= 0 && i < order.length - 1 ? order[i + 1] : null };
+  }
+
+  function contactPager(id) {
+    const s = S();
+    const nb = contactNeighbors(id);
+    if (nb.total < 2) return '';
+    const nameOf = (cid) => esc(s.contactName(s.get('contacts', cid)));
+    return `<div class="pager" role="group" aria-label="Scorri i contatti">
+        <span class="pager-pos">${nb.index + 1} di ${nb.total}${nb.filtered ? ' <span class="hide-sm">filtrati</span>' : ''}</span>
+        <button type="button" class="icon-btn pager-btn" data-action="contact-step" data-dir="-1" ${nb.prev ? '' : 'disabled'}
+          title="${nb.prev ? `Precedente: ${nameOf(nb.prev)} (←)` : 'Sei al primo contatto'}" aria-label="Contatto precedente">${icon('back')}</button>
+        <button type="button" class="icon-btn pager-btn" data-action="contact-step" data-dir="1" ${nb.next ? '' : 'disabled'}
+          title="${nb.next ? `Successivo: ${nameOf(nb.next)} (→)` : 'Sei all\'ultimo contatto'}" aria-label="Contatto successivo">${icon('chevron')}</button>
+      </div>`;
+  }
 
   /** Data estesa tra parentesi, solo se la forma relativa non la mostra già. */
   function withDate(iso) {
@@ -469,7 +569,10 @@
     ].filter(Boolean);
 
     return `
-      <a class="back" href="#/contatti">${icon('back')} Contatti</a>
+      <div class="detail-nav">
+        <a class="back" href="#/contatti">${icon('back')} Contatti</a>
+        ${contactPager(c.id)}
+      </div>
       <section class="card profile">
         ${avatar(name, 'lg')}
         <div class="profile-main">
@@ -905,6 +1008,7 @@
             <dt><kbd>Ctrl</kbd> + <kbd>Invio</kbd></dt><dd>Salva il modulo aperto</dd>
             <dt><kbd>Esc</kbd></dt><dd>Chiudi la finestra o deseleziona</dd>
             <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Annulla l'ultima eliminazione</dd>
+            <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Contatto precedente / successivo (nella scheda)</dd>
           </dl>
         </section>
       </div>`;
@@ -912,6 +1016,6 @@
 
   CRM.views = {
     dashboard, contactsPage, contactDetail, tasksPage, projectsPage, projectDetail, diaryPage, dataPage,
-    avatar, projectChip, contactChip, dueChip,
+    avatar, projectChip, contactChip, dueChip, contactNeighbors,
   };
 })(window);

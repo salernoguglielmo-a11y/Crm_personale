@@ -267,3 +267,23 @@ test('i contatti segnati come diversi non vengono più proposti', () => {
   s.save('contacts', { firstName: 'Luca', lastName: 'Rossi', city: 'Bari' });
   assert.equal(s.findDuplicates()[0].length, 3, 'un nuovo omonimo riapre il gruppo');
 });
+
+test('raggruppa i contatti per categoria, azienda, tag e follow-up', () => {
+  const s = createStore(memoryStorage());
+  const ref = '2026-06-15';
+  const a = s.save('contacts', { firstName: 'Anna', category: 'cliente', company: 'Alfa', tags: ['bandi', 'vip'], followUpDate: '2026-06-10' });
+  const b = s.save('contacts', { firstName: 'Bruno', category: 'partner', company: 'alfa ', tags: ['bandi'], followUpDate: '2026-06-20' });
+  const c = s.save('contacts', { firstName: 'Carla', category: '', company: 'Beta', tags: [] });
+  const d = s.save('contacts', { firstName: 'Ëlia', category: 'cliente', company: '', tags: [] });
+  const list = [a, b, c, d];
+  const labels = (by) => s.groupContacts(list, by, ref).map((g) => `${g.label}:${g.items.length}`);
+  assert.deepEqual(labels('category'), ['Cliente:2', 'Partner:1', 'Senza categoria:1']);
+  assert.deepEqual(labels('company'), ['Alfa:2', 'Beta:1', 'Senza azienda:1'], 'stessa azienda con maiuscole o spazi diversi');
+  assert.deepEqual(labels('tag'), ['bandi:2', 'vip:1', 'Senza tag:2']);
+  assert.deepEqual(labels('letter'), ['A:1', 'B:1', 'C:1', 'E:1']);
+  assert.deepEqual(labels('followup'), ['Da ricontattare (scaduto):1', 'Entro 7 giorni:1', 'Nessun follow-up:2']);
+  s.save('interactions', { type: 'call', date: '2026-06-01', contactId: a.id, summary: 'x' });
+  s.save('interactions', { type: 'call', date: '2025-01-01', contactId: b.id, summary: 'x' });
+  assert.deepEqual(labels('recency'), ['Negli ultimi 30 giorni:1', 'Oltre 6 mesi fa:1', 'Mai contattati:2']);
+  assert.deepEqual(labels(''), [':4'], 'senza raggruppamento un solo gruppo');
+});

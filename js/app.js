@@ -87,11 +87,12 @@
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     if (changed) {
-      view.classList.remove('page-enter');
+      view.classList.remove('page-enter', 'step-prev', 'step-next');
+      if (view.dataset.step) { view.classList.add(`step-${view.dataset.step}`); delete view.dataset.step; }
       void view.offsetWidth; // riavvia l'animazione d'ingresso solo quando si cambia pagina
       view.classList.add('page-enter');
       clearTimeout(render.enterTimer);
-      render.enterTimer = setTimeout(() => view.classList.remove('page-enter'), 450);
+      render.enterTimer = setTimeout(() => view.classList.remove('page-enter', 'step-prev', 'step-next'), 450);
     }
     if (keepScroll && !changed) window.scrollTo(0, scroll);
     else window.scrollTo(0, 0);
@@ -170,6 +171,24 @@
       state.contacts.selected.clear();
       V.contactsPage.updateSelection();
     },
+    'filter-category': (el) => {
+      state.contacts.category = state.contacts.category === el.dataset.value ? '' : el.dataset.value;
+      refreshList();
+    },
+    'toggle-group': (el) => {
+      const set = state.contacts.collapsed;
+      if (set.has(el.dataset.key)) set.delete(el.dataset.key); else set.add(el.dataset.key);
+      refreshList();
+      const again = view.querySelector(`[data-action="toggle-group"][data-key="${CSS.escape(el.dataset.key)}"]`);
+      if (again) again.focus();
+    },
+    'groups-collapse': (el) => {
+      const st = state.contacts;
+      const keys = V.contactsPage.groups(V.contactsPage.rows()).map((g) => `${st.group}:${g.key}`);
+      keys.forEach((k) => (el.dataset.mode === 'all' ? st.collapsed.add(k) : st.collapsed.delete(k)));
+      refreshList();
+    },
+    'contact-step': (el) => stepContact(Number(el.dataset.dir)),
     'toggle-task': (el) => {
       const t = store.get('tasks', el.dataset.id);
       if (!t) return;
@@ -286,8 +305,46 @@
     if (!key) return;
     const [page, field] = key.split('.');
     state[page][field] = e.target.value;
+    if (key === 'contacts.group' || key === 'contacts.sort') CRM.savePrefs();
     refreshList();
   });
+
+  /* ---------- Scheda contatto: precedente / successivo ---------- */
+
+  /** Passa al contatto precedente (-1) o successivo (+1) nell'ordine dell'elenco.
+   *  Sostituisce la voce di cronologia: "Indietro" riporta sempre all'elenco. */
+  function stepContact(dir) {
+    if (current.page !== 'contacts' || !current.id) return false;
+    const nb = V.contactNeighbors(current.id);
+    const target = dir < 0 ? nb.prev : nb.next;
+    if (!target) {
+      UI.toast(dir < 0 ? 'Sei al primo contatto' : 'Sei all\'ultimo contatto', 'warn');
+      return false;
+    }
+    view.dataset.step = dir < 0 ? 'prev' : 'next';
+    // replaceState non genera "hashchange": ridisegniamo subito, senza aspettare il browser.
+    history.replaceState(history.state, '', `#/contatti/${target}`);
+    closeSearch();
+    UI.closeAll();
+    render(false);
+    return true;
+  }
+
+  // Sul telefono: scorrere col dito a sinistra o a destra cambia contatto.
+  let touch = null;
+  view.addEventListener('touchstart', (e) => {
+    if (current.page !== 'contacts' || !current.id || e.touches.length !== 1) { touch = null; return; }
+    if (e.target.closest('input, textarea, select, .board, .filter-selects, .seg-chips')) { touch = null; return; }
+    touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+  }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!touch) return;
+    const dx = e.changedTouches[0].clientX - touch.x;
+    const dy = e.changedTouches[0].clientY - touch.y;
+    const quick = Date.now() - touch.t < 700;
+    touch = null;
+    if (quick && Math.abs(dx) > 70 && Math.abs(dy) < Math.abs(dx) * 0.5) stepContact(dx < 0 ? 1 : -1);
+  }, { passive: true });
 
   function selectedContacts() {
     return [...state.contacts.selected].filter((id) => store.get('contacts', id));
@@ -299,6 +356,12 @@
     if (el.dataset.select !== undefined && el.dataset.select) {
       const sel = state.contacts.selected;
       if (el.checked) sel.add(el.dataset.select); else sel.delete(el.dataset.select);
+      V.contactsPage.updateSelection();
+      return;
+    }
+    if (el.dataset.selectGroup !== undefined) {
+      const ids = V.contactsPage.groupIds[Number(el.dataset.selectGroup)] || [];
+      ids.forEach((id) => (el.checked ? state.contacts.selected.add(id) : state.contacts.selected.delete(id)));
       V.contactsPage.updateSelection();
       return;
     }
@@ -457,6 +520,10 @@
     if (typing && !(tag === 'input' && e.target.type === 'checkbox')) return;
     if (document.body.classList.contains('modal-open')) return;
     if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
+    if (current.page === 'contacts' && current.id && !typing) {
+      if (e.key === 'ArrowLeft' || e.key === 'k') { e.preventDefault(); stepContact(-1); return; }
+      if (e.key === 'ArrowRight' || e.key === 'j') { e.preventDefault(); stepContact(1); return; }
+    }
     if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openQuickMenu(); }
     if (e.key === 'Escape') closeQuickMenu();
   });
