@@ -77,13 +77,22 @@
     current = r;
     const scroll = window.scrollY;
     const focusedFilter = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
+    if (changed && r.page !== 'contacts') state.contacts.selected.clear();
     view.innerHTML = renderPage(r);
+    markIndeterminate(view);
     document.title = `${pageTitle(r)} · CRM Personale`;
     document.querySelectorAll('[data-nav]').forEach((a) => {
       const on = a.dataset.nav === r.nav;
       a.classList.toggle('active', on);
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
+    if (changed) {
+      view.classList.remove('page-enter');
+      void view.offsetWidth; // riavvia l'animazione d'ingresso solo quando si cambia pagina
+      view.classList.add('page-enter');
+      clearTimeout(render.enterTimer);
+      render.enterTimer = setTimeout(() => view.classList.remove('page-enter'), 450);
+    }
     if (keepScroll && !changed) window.scrollTo(0, scroll);
     else window.scrollTo(0, 0);
     if (focusedFilter) {
@@ -92,14 +101,22 @@
     }
   }
 
+  function markIndeterminate(scope) {
+    scope.querySelectorAll('[data-indeterminate]').forEach((el) => { el.indeterminate = true; });
+  }
+
   function refreshList() {
     const pages = { contacts: V.contactsPage, tasks: V.tasksPage, projects: V.projectsPage, diary: V.diaryPage };
     const page = pages[current.page];
     const list = document.getElementById('list');
-    if (page && list && !current.id) list.innerHTML = page.list();
+    if (page && list && !current.id) {
+      list.innerHTML = page.list();
+      markIndeterminate(list);
+      if (page.updateSelection) page.updateSelection();
+    }
   }
 
-  window.addEventListener('hashchange', () => { closeSearch(); render(false); });
+  window.addEventListener('hashchange', () => { closeSearch(); UI.closeAll(); render(false); });
   store.subscribe(() => {
     render(true);
     sync.onLocalChange();
@@ -128,6 +145,31 @@
       F.task(null, defaults);
     },
     'edit-task': (el) => F.task(el.dataset.id),
+    'delete-task': (el) => F.deleteWithUndo('tasks', el.dataset.id),
+    'clear-done': (el) => F.deleteWithUndo('tasks', el.dataset.ids.split(',').filter(Boolean)),
+    'delete-contact': (el) => {
+      state.contacts.selected.delete(el.dataset.id);
+      F.deleteContact(el.dataset.id);
+    },
+    'delete-project': (el) => F.deleteProject(el.dataset.id),
+    'delete-interaction': (el) => F.deleteWithUndo('interactions', el.dataset.id),
+    'review-duplicates': () => F.mergeContacts(),
+    'bulk-tags': () => F.bulkTags(selectedContacts()),
+    'bulk-merge': () => F.mergeContacts(selectedContacts(), { onDone: (keep) => { state.contacts.selected = new Set([keep]); } }),
+    'bulk-export': () => {
+      const ids = selectedContacts();
+      UI.download(`contatti-${U.today()}.csv`, '\uFEFF' + store.contactsCSV(ids), 'text/csv');
+      UI.toast(ids.length === 1 ? 'Contatto esportato' : `${ids.length} contatti esportati`);
+    },
+    'bulk-delete': () => {
+      const ids = selectedContacts();
+      state.contacts.selected.clear();
+      F.deleteWithUndo('contacts', ids);
+    },
+    'bulk-clear': () => {
+      state.contacts.selected.clear();
+      V.contactsPage.updateSelection();
+    },
     'toggle-task': (el) => {
       const t = store.get('tasks', el.dataset.id);
       if (!t) return;
@@ -247,9 +289,32 @@
     refreshList();
   });
 
+  function selectedContacts() {
+    return [...state.contacts.selected].filter((id) => store.get('contacts', id));
+  }
+
   view.addEventListener('change', (e) => {
     const el = e.target;
     if (el.dataset.filter && el.tagName === 'SELECT') return; // già gestito da 'input'
+    if (el.dataset.select !== undefined && el.dataset.select) {
+      const sel = state.contacts.selected;
+      if (el.checked) sel.add(el.dataset.select); else sel.delete(el.dataset.select);
+      V.contactsPage.updateSelection();
+      return;
+    }
+    if (el.matches('[data-select-all]')) {
+      state.contacts.selected = new Set(el.checked ? V.contactsPage.visibleIds : []);
+      V.contactsPage.updateSelection();
+      return;
+    }
+    if (el.dataset.bulk === 'category' && el.value) {
+      const category = el.value === '__none' ? '' : el.value;
+      const ids = selectedContacts();
+      const { result: n, undo } = store.undoable(() => store.updateMany('contacts', ids, () => ({ category })));
+      F.offerUndo(n ? `Categoria ${category ? `"${store.LABELS.category[category]}"` : 'rimossa'} su ${n} ${n === 1 ? 'contatto' : 'contatti'}` : 'Nessuna modifica', n ? undo : null);
+      el.value = '';
+      return;
+    }
     if (el.dataset.change === 'project-status') {
       store.save('projects', { id: el.dataset.id, status: el.value });
       UI.toast(`Stato: ${store.LABELS.projectStatus[el.value]}`);
@@ -374,9 +439,22 @@
   /* ---------- Scorciatoie da tastiera ---------- */
 
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = (e.target.tagName || '').toLowerCase();
-    if (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable) return;
+    const typing = ['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable;
+    // Ctrl/Cmd+Z annulla l'ultima eliminazione o modifica in blocco finché la notifica è visibile.
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing
+        && CRM.lastUndo && Date.now() < CRM.lastUndo.expires && !document.body.classList.contains('modal-open')) {
+      e.preventDefault();
+      CRM.lastUndo.run();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape' && state.contacts.selected.size && !document.body.classList.contains('modal-open')) {
+      state.contacts.selected.clear();
+      V.contactsPage.updateSelection();
+      return;
+    }
+    if (typing && !(tag === 'input' && e.target.type === 'checkbox')) return;
     if (document.body.classList.contains('modal-open')) return;
     if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
     if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openQuickMenu(); }

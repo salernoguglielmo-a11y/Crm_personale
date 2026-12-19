@@ -178,3 +178,92 @@ test('ricerca globale', () => {
   assert.equal(r.contacts[0].lastName, 'Bellini');
   assert.equal(s.search('sito').projects[0].name, 'Nuovo sito istituzionale');
 });
+
+test('eliminazione multipla con un solo salvataggio e annullamento completo', () => {
+  const s = createStore(memoryStorage());
+  s.replaceAll(demoData());
+  let saves = 0;
+  s.subscribe(() => { saves++; });
+  const before = JSON.stringify(s.syncPayload().contacts);
+  const { result, undo } = s.undoable(() => s.removeMany('contacts', ['c1', 'c3']));
+  assert.equal(result, 2);
+  assert.equal(saves, 1);
+  assert.equal(s.get('contacts', 'c1'), null);
+  assert.equal(s.get('tasks', 't1').contactId, '');
+  assert.ok(!s.get('projects', 'p1').contactIds.includes('c3'));
+  assert.equal(s.get('interactions', 'i3'), null); // collegata solo al contatto
+  s.restore(undo);
+  assert.equal(s.get('contacts', 'c1').firstName, 'Giulia');
+  assert.equal(s.get('tasks', 't1').contactId, 'c3');
+  assert.ok(s.get('projects', 'p1').contactIds.includes('c3'));
+  assert.ok(s.get('interactions', 'i3'));
+  assert.equal(s.syncPayload().deleted.c1, undefined);
+  const strip = (list) => JSON.parse(list).map(({ updatedAt, ...rest }) => rest);
+  assert.deepEqual(strip(JSON.stringify(s.syncPayload().contacts)), strip(before));
+});
+
+test('il ripristino prevale su un dispositivo che ha ricevuto l\'eliminazione', () => {
+  const a = createStore(memoryStorage());
+  a.replaceAll(demoData());
+  const b = createStore(memoryStorage());
+  b.mergeData(a.syncPayload());
+  const { undo } = a.undoable(() => a.removeMany('contacts', ['c2']));
+  b.mergeData(a.syncPayload());
+  assert.equal(b.get('contacts', 'c2'), null);
+  a.restore(undo);
+  b.mergeData(a.syncPayload());
+  assert.equal(b.get('contacts', 'c2').lastName, 'Bellini');
+});
+
+test('modifica in blocco: categoria e tag', () => {
+  const s = createStore(memoryStorage());
+  s.replaceAll(demoData());
+  assert.equal(s.updateMany('contacts', ['c1', 'c2'], () => ({ category: 'cliente' })), 2);
+  assert.equal(s.get('contacts', 'c2').category, 'cliente');
+  s.updateMany('contacts', ['c1', 'c5'], (c) => ({ tags: [...c.tags, 'vip'] }));
+  assert.deepEqual(s.get('contacts', 'c5').tags, ['vip']);
+  assert.ok(s.get('contacts', 'c1').tags.includes('legale'));
+  assert.equal(s.updateMany('contacts', ['c1'], () => ({ category: 'cliente' })), 0, 'nessuna modifica reale');
+});
+
+test('trova i duplicati per email, telefono o nome e li unisce', () => {
+  const s = createStore(memoryStorage());
+  const a = s.save('contacts', { firstName: 'Anna', lastName: 'Verdi', email: 'anna@example.com', tags: ['bandi'], notes: 'Prima nota' });
+  const b = s.save('contacts', { firstName: 'Anna', lastName: 'Verdi', phone: '+39 333 123 4567', company: 'Ente X', tags: ['legale'], notes: 'Seconda nota' });
+  const c = s.save('contacts', { firstName: 'A.', lastName: '', phone: '333 1234567' });
+  s.save('contacts', { firstName: 'Bruno', lastName: 'Neri', email: 'bruno@example.com' });
+  const groups = s.findDuplicates();
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].map((x) => x.id).sort(), [a.id, b.id, c.id].sort());
+
+  const t = s.save('tasks', { title: 'Chiamare', contactId: b.id });
+  const i = s.save('interactions', { type: 'call', date: '2026-01-01', contactId: c.id, summary: 'x' });
+  const p = s.save('projects', { name: 'P', contactIds: [a.id, b.id] });
+  const { undo } = s.undoable(() => s.mergeContacts(a.id, [b.id, c.id]));
+  const m = s.get('contacts', a.id);
+  assert.equal(m.company, 'Ente X');
+  assert.equal(m.email, 'anna@example.com');
+  assert.deepEqual(m.tags, ['bandi', 'legale']);
+  assert.equal(m.notes, 'Prima nota\n\nSeconda nota');
+  assert.equal(s.get('contacts', b.id), null);
+  assert.equal(s.get('tasks', t.id).contactId, a.id);
+  assert.equal(s.get('interactions', i.id).contactId, a.id);
+  assert.deepEqual(s.get('projects', p.id).contactIds, [a.id]);
+  assert.equal(s.findDuplicates().length, 0);
+
+  s.restore(undo);
+  assert.equal(s.get('tasks', t.id).contactId, b.id);
+  assert.ok(!s.get('contacts', a.id).company);
+  assert.equal(s.findDuplicates().length, 1);
+});
+
+test('i contatti segnati come diversi non vengono più proposti', () => {
+  const s = createStore(memoryStorage());
+  const a = s.save('contacts', { firstName: 'Luca', lastName: 'Rossi' });
+  const b = s.save('contacts', { firstName: 'Luca', lastName: 'Rossi', company: 'Altra' });
+  assert.equal(s.findDuplicates().length, 1);
+  s.markDistinct([a.id, b.id]);
+  assert.equal(s.findDuplicates().length, 0);
+  s.save('contacts', { firstName: 'Luca', lastName: 'Rossi', city: 'Bari' });
+  assert.equal(s.findDuplicates()[0].length, 3, 'un nuovo omonimo riapre il gruppo');
+});

@@ -16,7 +16,7 @@
   try { savedPrefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { savedPrefs = {}; }
 
   const state = (CRM.viewState = {
-    contacts: { q: '', category: '', tag: '', sort: 'name' },
+    contacts: { q: '', category: '', tag: '', sort: 'name', selected: new Set() },
     tasks: { q: '', status: 'open', priority: '', projectId: '', view: savedPrefs.taskView === 'board' ? 'board' : 'list' },
     projects: { q: '', status: 'current' },
     diary: { q: '', type: '' },
@@ -100,6 +100,7 @@
             ${showContact && t.contactId ? contactChip(t.contactId) : ''}
           </div>
         </div>
+        <button type="button" class="icon-btn row-tool icon-danger" data-action="delete-task" data-id="${t.id}" title="Elimina" aria-label="Elimina: ${esc(t.title)}">${icon('trash')}</button>
       </li>`;
   }
 
@@ -125,7 +126,10 @@
             <span class="muted" title="${esc(U.fmtDate(i.date))}">${esc(U.relDate(i.date))}</span>
             ${showContact && i.contactId ? contactChip(i.contactId) : ''}
             ${showProject && i.projectId ? projectChip(i.projectId) : ''}
-            <button type="button" class="icon-btn tl-edit" data-action="edit-interaction" data-id="${i.id}" aria-label="Modifica voce">${icon('edit')}</button>
+            <span class="tl-tools">
+              <button type="button" class="icon-btn" data-action="edit-interaction" data-id="${i.id}" title="Modifica" aria-label="Modifica voce">${icon('edit')}</button>
+              <button type="button" class="icon-btn icon-danger" data-action="delete-interaction" data-id="${i.id}" title="Elimina" aria-label="Elimina voce">${icon('trash')}</button>
+            </span>
           </div>
           <p class="tl-text">${esc(i.summary)}</p>
         </div>
@@ -255,9 +259,9 @@
       ${backupBanner()}
       <div class="stats">
         ${stat('Contatti', s.all('contacts').length, '#/contatti', 'users')}
-        ${stat('Attività aperte', open.length, '#/attivita', 'check')}
+        ${stat('Attività aperte', open.length, '#/attivita', 'check', 'tone-ok')}
         ${stat('Scadute', overdue.length, '#/attivita', 'alert', overdue.length ? 'warn' : '')}
-        ${stat('Progetti attivi', active.length, '#/progetti', 'folder')}
+        ${stat('Progetti attivi', active.length, '#/progetti', 'folder', 'tone-violet')}
       </div>
       <div class="dash-grid">
         <section class="card span-2">
@@ -292,7 +296,12 @@
 
   /* ---------- Contatti ---------- */
 
+  function telHref(phone) {
+    return `tel:${String(phone || '').replace(/[^\d+]/g, '')}`;
+  }
+
   const contactsPage = {
+    visibleIds: [],
     render() {
       const s = S();
       const st = state.contacts;
@@ -307,17 +316,22 @@
         </div>
         <div class="filters">
           <input type="search" data-filter="contacts.q" value="${esc(st.q)}" placeholder="Cerca per nome, azienda, email, tag…" aria-label="Cerca contatti">
-          ${select('contacts.category', st.category, [['', 'Tutte le categorie'], ...Object.entries(L().category)], 'Categoria')}
-          ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
-          ${select('contacts.sort', st.sort, [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']], 'Ordinamento')}
+          <div class="filter-selects">
+            ${select('contacts.category', st.category, [['', 'Tutte le categorie'], ...Object.entries(L().category)], 'Categoria')}
+            ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
+            ${select('contacts.sort', st.sort, [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']], 'Ordinamento')}
+          </div>
         </div>
-        <div id="list">${this.list()}</div>`;
+        <div id="list">${this.list()}</div>
+        <div id="bulk">${this.bulkBar()}</div>`;
     },
     list() {
       const s = S();
       const st = state.contacts;
       const all = s.all('contacts');
       if (!all.length) {
+        this.visibleIds = [];
+        st.selected.clear();
         return empty('users', 'Nessun contatto', 'Aggiungi le persone con cui lavori o importa la tua rubrica.',
           `<button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
            <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa CSV o vCard</button>`);
@@ -335,21 +349,82 @@
         created: (a, b) => (b.c.createdAt || '').localeCompare(a.c.createdAt || ''),
       };
       rows.sort(sorters[st.sort] || byName);
-      if (!rows.length) return empty('search', 'Nessun risultato', 'Prova a cambiare i filtri.');
-      return `<div class="table contacts-table">
-          <div class="tr th"><span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span></div>
-          ${rows.map(({ c, last, fu }) => `
-            <a class="tr" href="#/contatti/${c.id}">
-              <span class="cell-name">${avatar(s.contactName(c))}
-                <span><strong>${esc(s.contactName(c))}</strong>
+      // La selezione vale solo per i contatti visibili: niente eliminazioni "nascoste" dai filtri.
+      this.visibleIds = rows.map((r) => r.c.id);
+      const visible = new Set(this.visibleIds);
+      for (const id of [...st.selected]) if (!visible.has(id)) st.selected.delete(id);
+      const dups = s.findDuplicates();
+      const dupBanner = dups.length ? `<div class="banner banner-info">
+          ${icon('users')}
+          <p><strong>${dups.length === 1 ? 'Un possibile duplicato' : `${dups.length} gruppi di possibili duplicati`}</strong>
+            <span class="hide-sm">tra i contatti: stessa email, stesso telefono o stesso nome.</span></p>
+          <button type="button" class="btn small" data-action="review-duplicates">Rivedi e unisci</button>
+        </div>` : '';
+      if (!rows.length) return dupBanner + empty('search', 'Nessun risultato', 'Prova a cambiare i filtri.');
+      const nSel = st.selected.size;
+      return `${dupBanner}<div class="table contacts-table">
+          <div class="tr th">
+            <span class="cell-check"><input type="checkbox" data-select-all aria-label="Seleziona tutti i contatti visibili"
+              ${nSel && nSel === rows.length ? 'checked' : ''} ${nSel && nSel < rows.length ? 'data-indeterminate' : ''}></span>
+            <span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span><span class="sr-only">Azioni</span>
+          </div>
+          ${rows.map(({ c, last, fu }) => {
+            const name = s.contactName(c);
+            const on = st.selected.has(c.id);
+            return `
+            <div class="tr ${on ? 'selected' : ''}" data-row="${c.id}">
+              <span class="cell-check"><input type="checkbox" data-select="${c.id}" ${on ? 'checked' : ''} aria-label="Seleziona ${esc(name)}"></span>
+              <span class="cell-name">${avatar(name)}
+                <span><a class="row-link" href="#/contatti/${c.id}"><strong>${esc(name)}</strong></a>
                 <small class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</small></span>
               </span>
               <span class="cell-tags">${categoryBadge(c.category)}${tagList(c.tags)}</span>
               <span class="cell-muted">${last ? esc(U.relDate(last)) : '<span class="muted">—</span>'}</span>
-              <span>${fu ? dueChip(fu.due) : '<span class="muted">—</span>'}</span>
-            </a>`).join('')}
+              <span class="cell-fu">${fu ? dueChip(fu.due) : '<span class="muted">—</span>'}</span>
+              <span class="row-actions">
+                ${c.email ? `<a class="icon-btn" href="mailto:${esc(c.email)}" title="Scrivi a ${esc(c.email)}" aria-label="Email a ${esc(name)}">${icon('mail')}</a>` : ''}
+                ${c.phone ? `<a class="icon-btn" href="${esc(telHref(c.phone))}" title="Chiama ${esc(c.phone)}" aria-label="Chiama ${esc(name)}">${icon('phone')}</a>` : ''}
+                <button type="button" class="icon-btn" data-action="edit-contact" data-id="${c.id}" title="Modifica" aria-label="Modifica ${esc(name)}">${icon('edit')}</button>
+                <button type="button" class="icon-btn icon-danger" data-action="delete-contact" data-id="${c.id}" title="Elimina" aria-label="Elimina ${esc(name)}">${icon('trash')}</button>
+              </span>
+            </div>`;
+          }).join('')}
         </div>
-        <p class="muted small list-foot">${rows.length} di ${all.length} contatti</p>`;
+        <p class="muted small list-foot">${rows.length} di ${all.length} contatti · seleziona più righe per modificarle o eliminarle insieme</p>`;
+    },
+    bulkBar() {
+      const n = state.contacts.selected.size;
+      if (!n) return '';
+      return `<div class="bulk-bar" role="region" aria-label="Azioni sui contatti selezionati">
+          <strong class="bulk-count">${n} ${n === 1 ? 'selezionato' : 'selezionati'}</strong>
+          <select data-bulk="category" aria-label="Cambia categoria ai selezionati">
+            <option value="">Categoria…</option>
+            ${Object.entries(L().category).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}
+            <option value="__none">Nessuna categoria</option>
+          </select>
+          <button type="button" class="btn small" data-action="bulk-tags" title="Aggiungi o togli tag">${icon('tag')} Tag</button>
+          ${n >= 2 ? `<button type="button" class="btn small" data-action="bulk-merge" title="Unisci in un solo contatto">${icon('merge')} Unisci</button>` : ''}
+          <button type="button" class="btn small" data-action="bulk-export" title="Esporta in CSV" aria-label="Esporta in CSV">${icon('download')}<span class="hide-sm">Esporta</span></button>
+          <button type="button" class="btn small danger" data-action="bulk-delete">${icon('trash')} Elimina</button>
+          <button type="button" class="icon-btn" data-action="bulk-clear" title="Deseleziona (Esc)" aria-label="Deseleziona tutti">${icon('x')}</button>
+        </div>`;
+    },
+    /** Aggiorna righe, casella "tutti" e barra senza ridisegnare l'elenco (mantiene il focus). */
+    updateSelection() {
+      const sel = state.contacts.selected;
+      document.querySelectorAll('[data-row]').forEach((row) => {
+        const on = sel.has(row.dataset.row);
+        row.classList.toggle('selected', on);
+        const cb = row.querySelector('[data-select]');
+        if (cb) cb.checked = on;
+      });
+      const all = document.querySelector('[data-select-all]');
+      if (all) {
+        all.checked = sel.size > 0 && sel.size === this.visibleIds.length;
+        all.indeterminate = sel.size > 0 && sel.size < this.visibleIds.length;
+      }
+      const bulk = document.getElementById('bulk');
+      if (bulk) bulk.innerHTML = this.bulkBar();
     },
   };
 
@@ -406,6 +481,7 @@
           <button type="button" class="btn primary" data-action="log-interaction" data-contact="${c.id}">${icon('chat')} Registra interazione</button>
           <button type="button" class="btn" data-action="new-task" data-contact="${c.id}">${icon('plus')} Attività</button>
           <button type="button" class="btn" data-action="edit-contact" data-id="${c.id}">${icon('edit')} Modifica</button>
+          <button type="button" class="btn danger-ghost" data-action="delete-contact" data-id="${c.id}" title="Elimina il contatto (potrai annullare)">${icon('trash')}<span class="hide-sm">Elimina</span></button>
         </div>
       </section>
       <div class="detail-grid">
@@ -467,7 +543,7 @@
     const done = tasks.filter((x) => x.status === 'done')
       .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
     const out = groups.map(([label, cls, fn]) => ({ label, cls, items: open.filter(fn) })).filter((g) => g.items.length);
-    if (done.length) out.push({ label: 'Completate', cls: 'muted', items: done });
+    if (done.length) out.push({ label: 'Completate', cls: 'muted', items: done, done: true });
     return out;
   }
 
@@ -488,9 +564,11 @@
         </div>
         <div class="filters">
           <input type="search" data-filter="tasks.q" value="${esc(st.q)}" placeholder="Cerca attività…" aria-label="Cerca attività">
-          ${st.view === 'list' ? select('tasks.status', st.status, [['open', 'Aperte'], ['all', 'Tutte'], ...Object.entries(L().taskStatus)], 'Stato') : ''}
-          ${select('tasks.priority', st.priority, [['', 'Tutte le priorità'], ...Object.entries(L().priority)], 'Priorità')}
-          ${select('tasks.projectId', st.projectId, [['', 'Tutti i progetti'], ['__none', 'Senza progetto'], ...projects.map((p) => [p.id, p.name])], 'Progetto')}
+          <div class="filter-selects">
+            ${st.view === 'list' ? select('tasks.status', st.status, [['open', 'Aperte'], ['all', 'Tutte'], ...Object.entries(L().taskStatus)], 'Stato') : ''}
+            ${select('tasks.priority', st.priority, [['', 'Tutte le priorità'], ...Object.entries(L().priority)], 'Priorità')}
+            ${select('tasks.projectId', st.projectId, [['', 'Tutti i progetti'], ['__none', 'Senza progetto'], ...projects.map((p) => [p.id, p.name])], 'Progetto')}
+          </div>
         </div>
         <div id="list">${this.list()}</div>`;
     },
@@ -516,7 +594,8 @@
       const groups = groupTasks(this.filtered(false));
       if (!groups.length) return empty('check', 'Tutto fatto!', 'Nessuna attività corrisponde ai filtri.');
       return groups.map((g) => `<section class="card task-group">
-          ${cardHead(`<span class="${g.cls}">${esc(g.label)}</span> <span class="count">${g.items.length}</span>`)}
+          ${cardHead(`<span class="${g.cls}">${esc(g.label)}</span> <span class="count">${g.items.length}</span>`,
+            g.done ? `<button type="button" class="btn small danger-ghost" data-action="clear-done" data-ids="${g.items.map((t) => t.id).join(',')}">${icon('trash')} Elimina completate</button>` : '')}
           ${taskList(g.items)}
         </section>`).join('');
     },
@@ -623,6 +702,7 @@
               ${Object.entries(L().projectStatus).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
             </select>
             <button type="button" class="btn" data-action="edit-project" data-id="${p.id}">${icon('edit')} Modifica</button>
+            <button type="button" class="btn danger-ghost" data-action="delete-project" data-id="${p.id}" title="Elimina il progetto (potrai annullare)">${icon('trash')}<span class="hide-sm">Elimina</span></button>
           </div>
         </div>
         ${progress(stats.progress, `${stats.progress}%`)}
@@ -823,7 +903,8 @@
             <dt><kbd>/</kbd></dt><dd>Cerca</dd>
             <dt><kbd>N</kbd></dt><dd>Nuovo elemento</dd>
             <dt><kbd>Ctrl</kbd> + <kbd>Invio</kbd></dt><dd>Salva il modulo aperto</dd>
-            <dt><kbd>Esc</kbd></dt><dd>Chiudi la finestra</dd>
+            <dt><kbd>Esc</kbd></dt><dd>Chiudi la finestra o deseleziona</dd>
+            <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Annulla l'ultima eliminazione</dd>
           </dl>
         </section>
       </div>`;

@@ -1,6 +1,6 @@
 /* CRM Personale — service worker: rende l'app utilizzabile anche offline.
  * Strategia "rete prima, poi cache": online si usa sempre la versione più recente. */
-const CACHE = 'crm-personale-v2';
+const CACHE = 'crm-personale-v3';
 const ASSETS = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icons/icon.svg',
   'js/utils.js', 'js/store.js', 'js/ui.js', 'js/forms.js', 'js/views.js', 'js/sync.js', 'js/app.js',

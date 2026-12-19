@@ -27,19 +27,46 @@
     return [['', emptyLabel], ...list.map((p) => [p.id, p.name])];
   }
 
-  async function confirmDelete(coll, id, label) {
+  const NOUN = {
+    contacts: ['Contatto eliminato', 'contatti eliminati'],
+    tasks: ['Attività eliminata', 'attività eliminate'],
+    projects: ['Progetto eliminato', 'progetti eliminati'],
+    interactions: ['Voce del diario eliminata', 'voci del diario eliminate'],
+  };
+
+  /** Elimina subito, senza chiedere conferma, e offre "Annulla" (anche con Ctrl+Z) per qualche secondo. */
+  function deleteWithUndo(coll, ids, { onUndo } = {}) {
     const s = S();
-    const impact = s.removalImpact(coll, id);
+    const list = Array.isArray(ids) ? ids : [ids];
+    const impact = s.removalImpact(coll, list);
+    const { result: n, undo } = s.undoable(() => s.removeMany(coll, list));
+    if (!n) return 0;
     const extra = [];
     if (impact.tasks) extra.push(`${impact.tasks} attività`);
-    if (impact.interactions) extra.push(`${impact.interactions} voci del diario`);
-    const msg = `Eliminare definitivamente ${label}?` + (extra.length ? ` Verranno eliminate anche ${extra.join(' e ')} collegate.` : '');
-    const ok = await UI.confirm(msg, { okLabel: 'Elimina', danger: true, title: 'Elimina' });
-    if (ok) {
-      s.remove(coll, id);
-      UI.toast('Eliminato');
-    }
-    return ok;
+    if (impact.interactions) extra.push(`${impact.interactions} ${impact.interactions === 1 ? 'voce' : 'voci'} di diario`);
+    const msg = (n === 1 ? NOUN[coll][0] : `${n} ${NOUN[coll][1]}`) + (extra.length ? ` (con ${extra.join(' e ')})` : '');
+    offerUndo(msg, undo, onUndo);
+    return n;
+  }
+
+  /** Mostra una notifica con "Annulla" per un'operazione registrata con store.undoable(). */
+  function offerUndo(message, undo, onUndo) {
+    if (!undo) { UI.toast(message); return; }
+    let used = false;
+    let toastEl = null;
+    const run = () => {
+      if (used) return;
+      used = true;
+      if (toastEl) toastEl.remove();
+      if (CRM.lastUndo && CRM.lastUndo.run === run) CRM.lastUndo = null;
+      S().restore(undo);
+      UI.toast('Operazione annullata');
+      if (onUndo) onUndo();
+    };
+    // Resta annullabile solo l'ultima operazione: la notifica precedente sparisce.
+    if (CRM.lastUndo && CRM.lastUndo.toast) CRM.lastUndo.toast.remove();
+    toastEl = UI.toast(message, 'ok', { action: { label: 'Annulla', run } });
+    CRM.lastUndo = { run, toast: toastEl, expires: Date.now() + 7000 };
   }
 
   /* ---------- Contatto ---------- */
@@ -79,12 +106,23 @@
         if (!existing && navigate) location.hash = `#/contatti/${item.id}`;
         return true;
       },
-      onDelete: existing ? async () => {
-        const ok = await confirmDelete('contacts', existing.id, s.contactName(existing));
-        if (ok && location.hash.includes(existing.id)) location.hash = '#/contatti';
-        return ok;
-      } : null,
+      onDelete: existing ? () => deleteContact(existing.id) : null,
     });
+  }
+
+  /** Elimina un contatto; se ne stavi guardando la scheda torni all'elenco, e "Annulla" ti riporta lì. */
+  function deleteContact(id) {
+    const onPage = location.hash === `#/contatti/${id}`;
+    const n = deleteWithUndo('contacts', id, { onUndo: onPage ? () => { location.hash = `#/contatti/${id}`; } : null });
+    if (n && onPage) location.hash = '#/contatti';
+    return n > 0;
+  }
+
+  function deleteProject(id) {
+    const onPage = location.hash === `#/progetti/${id}`;
+    const n = deleteWithUndo('projects', id, { onUndo: onPage ? () => { location.hash = `#/progetti/${id}`; } : null });
+    if (n && onPage) location.hash = '#/progetti';
+    return n > 0;
   }
 
   /* ---------- Attività ---------- */
@@ -111,7 +149,7 @@
         s.save('tasks', { ...v, id: existing ? existing.id : undefined });
         UI.toast(existing ? 'Attività aggiornata' : 'Attività creata');
       },
-      onDelete: existing ? () => confirmDelete('tasks', existing.id, `l'attività "${existing.title}"`) : null,
+      onDelete: existing ? () => deleteWithUndo('tasks', existing.id) > 0 : null,
     });
   }
 
@@ -143,11 +181,7 @@
         UI.toast(existing ? 'Progetto aggiornato' : 'Progetto creato');
         if (!existing) location.hash = `#/progetti/${item.id}`;
       },
-      onDelete: existing ? async () => {
-        const ok = await confirmDelete('projects', existing.id, `il progetto "${existing.name}"`);
-        if (ok) location.hash = '#/progetti';
-        return ok;
-      } : null,
+      onDelete: existing ? () => deleteProject(existing.id) : null,
     });
   }
 
@@ -182,8 +216,102 @@
         else s.logInteraction(data, nextFollowUp);
         UI.toast(existing ? 'Voce aggiornata' : 'Interazione registrata');
       },
-      onDelete: existing ? () => confirmDelete('interactions', existing.id, 'questa voce del diario') : null,
+      onDelete: existing ? () => deleteWithUndo('interactions', existing.id) > 0 : null,
     });
+  }
+
+  /* ---------- Contatti: tag in blocco, duplicati e unione ---------- */
+
+  function bulkTags(ids) {
+    const s = S();
+    return UI.form({
+      title: ids.length === 1 ? 'Tag del contatto selezionato' : `Tag dei ${ids.length} contatti selezionati`,
+      fields: [
+        { name: 'add', label: 'Aggiungi i tag', type: 'tags', full: true, placeholder: 'es. newsletter, evento 2027', hint: 'Separati da virgola', list: s.allTags() },
+        { name: 'remove', label: 'Togli i tag', type: 'tags', full: true, list: s.allTags() },
+      ],
+      submitLabel: 'Applica',
+      onSubmit(v) {
+        if (!v.add.length && !v.remove.length) {
+          UI.toast('Indica almeno un tag da aggiungere o da togliere', 'warn');
+          return false;
+        }
+        const rm = new Set(v.remove.map((t) => t.toLowerCase()));
+        const { result: n, undo } = s.undoable(() => s.updateMany('contacts', ids, (c) => ({
+          tags: [...c.tags.filter((t) => !rm.has(t.toLowerCase())), ...v.add],
+        })));
+        offerUndo(n ? `Tag aggiornati su ${n} ${n === 1 ? 'contatto' : 'contatti'}` : 'I contatti avevano già questi tag', n ? undo : null);
+        return true;
+      },
+    });
+  }
+
+  function contactFacts(c) {
+    const s = S();
+    const n = s.interactionsFor({ contactId: c.id }).length;
+    const t = s.tasksFor({ contactId: c.id }).length;
+    return [c.company, c.email, c.phone, c.city,
+      n ? `${n} ${n === 1 ? 'interazione' : 'interazioni'}` : '', t ? `${t} attività` : '',
+      c.createdAt ? `aggiunto il ${U.fmtDate(U.toISO(new Date(c.createdAt)))}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  /** Rivede i possibili duplicati (ids assente) oppure unisce i contatti indicati. */
+  function mergeContacts(ids, { onDone } = {}) {
+    const s = S();
+    const fixed = Array.isArray(ids) ? ids : null;
+    const m = UI.openModal({
+      title: fixed ? 'Unisci contatti' : 'Possibili duplicati',
+      wide: true,
+      body: '<div data-dup></div>',
+      footer: '<button type="button" class="btn" data-close>Chiudi</button>',
+    });
+    const box = m.el.querySelector('[data-dup]');
+    const groups = () => (fixed
+      ? [fixed.map((id) => s.get('contacts', id)).filter(Boolean)].filter((g) => g.length > 1)
+      : s.findDuplicates());
+
+    function draw() {
+      const gs = groups();
+      if (!gs.length) {
+        box.innerHTML = `<div class="dup-done">${UI.icon('check')}<p><strong>Nessun duplicato da rivedere.</strong></p></div>`;
+        return;
+      }
+      box.innerHTML = `<p class="muted small">Scegli quale scheda tenere: le altre vengono unite a questa (i campi vuoti si completano,
+          tag e note si sommano, attività e interazioni passano tutte qui). Potrai annullare subito dopo.</p>
+        ${gs.map((g, gi) => `<section class="dup-group">
+          ${g.map((c, i) => `<label class="dup-item">
+              <input type="radio" name="keep-${gi}" value="${c.id}" ${i === 0 ? 'checked' : ''}>
+              ${CRM.views.avatar(s.contactName(c), 'sm')}
+              <span><strong>${U.esc(s.contactName(c))}</strong><small class="muted">${U.esc(contactFacts(c)) || 'scheda vuota'}</small></span>
+              <span class="dup-keep">da tenere</span>
+            </label>`).join('')}
+          <div class="btn-row">
+            <button type="button" class="btn primary small" data-merge="${gi}" data-ids="${g.map((c) => c.id).join(',')}">Unisci ${g.length} schede</button>
+            ${fixed ? '' : `<button type="button" class="btn small ghost" data-distinct data-ids="${g.map((c) => c.id).join(',')}">Sono persone diverse</button>`}
+          </div>
+        </section>`).join('')}`;
+    }
+
+    box.addEventListener('click', (e) => {
+      const merge = e.target.closest('[data-merge]');
+      const distinct = e.target.closest('[data-distinct]');
+      if (merge) {
+        const group = merge.dataset.ids.split(',');
+        const keep = box.querySelector(`input[name="keep-${merge.dataset.merge}"]:checked`).value;
+        const { result, undo } = s.undoable(() => s.mergeContacts(keep, group));
+        offerUndo(`${group.length} schede unite in "${s.contactName(result)}"`, undo);
+        if (onDone) onDone(keep);
+        if (fixed) m.close(); else draw();
+      }
+      if (distinct) {
+        s.markDistinct(distinct.dataset.ids.split(','));
+        UI.toast('Non verranno più proposti come duplicati');
+        draw();
+      }
+    });
+    draw();
+    return m;
   }
 
   /* ---------- Sincronizzazione ---------- */
@@ -249,5 +377,8 @@
     return m;
   }
 
-  CRM.forms = { contact, task, project, interaction, confirmDelete, syncSetup };
+  CRM.forms = {
+    contact, task, project, interaction, syncSetup, deleteWithUndo, offerUndo, deleteContact, deleteProject,
+    bulkTags, mergeContacts,
+  };
 })(window);

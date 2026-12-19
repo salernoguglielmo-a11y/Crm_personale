@@ -150,48 +150,219 @@
       return item;
     }
 
-    /** Quanti elementi collegati verrebbero toccati eliminando un elemento. */
-    function removalImpact(coll, id) {
+    /** Quanti elementi collegati verrebbero eliminati insieme a uno o più elementi. */
+    function removalImpact(coll, idOrIds) {
+      const ids = new Set(Array.isArray(idOrIds) ? idOrIds : [idOrIds]);
       if (coll === 'projects') {
         return {
-          tasks: db.tasks.filter((t) => t.projectId === id).length,
-          interactions: db.interactions.filter((i) => i.projectId === id && !i.contactId).length,
+          tasks: db.tasks.filter((t) => ids.has(t.projectId)).length,
+          interactions: db.interactions.filter((i) => ids.has(i.projectId) && !i.contactId).length,
         };
       }
       if (coll === 'contacts') {
         return {
           tasks: 0,
-          interactions: db.interactions.filter((i) => i.contactId === id && !i.projectId).length,
+          interactions: db.interactions.filter((i) => ids.has(i.contactId) && !i.projectId).length,
         };
       }
       return { tasks: 0, interactions: 0 };
     }
 
-    function remove(coll, id) {
-      const stamp = now();
-      const drop = (c, test) => {
-        db[c] = db[c].filter((x) => {
-          if (!test(x)) return true;
-          db.deleted[x.id] = stamp;
-          return false;
-        });
-      };
+    /** Elimina senza salvare: lascia una traccia (tombstone) per la sincronizzazione. */
+    function dropWhere(c, test, stamp) {
+      let n = 0;
+      db[c] = db[c].filter((x) => {
+        if (!test(x)) return true;
+        db.deleted[x.id] = stamp;
+        n++;
+        return false;
+      });
+      return n;
+    }
+
+    function removeOne(coll, id, stamp) {
       const touch = (x, change) => { change(x); x.updatedAt = stamp; };
-      drop(coll, (x) => x.id === id);
+      const n = dropWhere(coll, (x) => x.id === id, stamp);
+      if (!n) return 0;
       if (coll === 'contacts') {
         db.tasks.forEach((t) => { if (t.contactId === id) touch(t, () => { t.contactId = ''; }); });
         db.projects.forEach((p) => {
           if (p.contactIds.includes(id)) touch(p, () => { p.contactIds = p.contactIds.filter((c) => c !== id); });
         });
-        drop('interactions', (i) => i.contactId === id && !i.projectId);
+        dropWhere('interactions', (i) => i.contactId === id && !i.projectId, stamp);
         db.interactions.forEach((i) => { if (i.contactId === id) touch(i, () => { i.contactId = ''; }); });
       }
       if (coll === 'projects') {
-        drop('tasks', (t) => t.projectId === id);
-        drop('interactions', (i) => i.projectId === id && !i.contactId);
+        dropWhere('tasks', (t) => t.projectId === id, stamp);
+        dropWhere('interactions', (i) => i.projectId === id && !i.contactId, stamp);
         db.interactions.forEach((i) => { if (i.projectId === id) touch(i, () => { i.projectId = ''; }); });
       }
+      return n;
+    }
+
+    function remove(coll, id) {
+      removeOne(coll, id, now());
       persist();
+    }
+
+    /** Elimina più elementi della stessa raccolta con un solo salvataggio. Restituisce quanti ne ha eliminati. */
+    function removeMany(coll, ids) {
+      const stamp = now();
+      let n = 0;
+      for (const id of new Set(ids)) n += removeOne(coll, id, stamp);
+      if (n) persist();
+      return n;
+    }
+
+    /** Applica a più elementi una modifica: change(item) restituisce i campi da cambiare (o null per saltarlo). */
+    function updateMany(coll, ids, change) {
+      const wanted = new Set(ids);
+      const stamp = now();
+      let n = 0;
+      db[coll] = db[coll].map((x) => {
+        if (!wanted.has(x.id)) return x;
+        const patch = change(x);
+        if (!patch) return x;
+        const item = { ...x, ...patch };
+        if (item.tags !== undefined) item.tags = U.parseTags(item.tags);
+        if (stableStringify(item) === stableStringify(x)) return x;
+        item.updatedAt = stamp;
+        if (coll === 'tasks') {
+          if (item.status === 'done' && !item.completedAt) item.completedAt = stamp;
+          if (item.status !== 'done') item.completedAt = null;
+        }
+        n++;
+        return item;
+      });
+      if (n) persist();
+      return n;
+    }
+
+    /** Esegue fn e restituisce, oltre al suo risultato, quanto serve per annullarla:
+     *  le versioni precedenti degli elementi modificati o eliminati e gli id di quelli creati. */
+    function undoable(fn) {
+      const before = new Map();
+      for (const c of COLLECTIONS) for (const x of db[c]) before.set(x.id, [c, JSON.stringify(x)]);
+      const result = fn();
+      const items = [];
+      const created = [];
+      const seen = new Set();
+      for (const c of COLLECTIONS) {
+        for (const x of db[c]) {
+          seen.add(x.id);
+          const b = before.get(x.id);
+          if (!b) created.push([c, x.id]);
+          else if (b[1] !== JSON.stringify(x)) items.push([b[0], JSON.parse(b[1])]);
+        }
+      }
+      for (const [id, [c, json]] of before) if (!seen.has(id)) items.push([c, JSON.parse(json)]);
+      return { result, undo: items.length || created.length ? { items, created } : null };
+    }
+
+    /** Annulla un'operazione registrata con undoable(). Gli elementi ripristinati ricevono una data
+     *  di modifica nuova, così il ripristino prevale anche sugli altri dispositivi sincronizzati. */
+    function restore(token) {
+      if (!token) return 0;
+      const stamp = now();
+      for (const [c, id] of token.created) dropWhere(c, (x) => x.id === id, stamp);
+      for (const [c, item] of token.items) {
+        // Deve risultare più recente dell'eliminazione, anche se avvenuta nello stesso millisecondo.
+        const del = db.deleted[item.id];
+        const at = del && del >= stamp ? new Date(new Date(del).getTime() + 1).toISOString() : stamp;
+        const copy = { ...item, updatedAt: at };
+        const idx = db[c].findIndex((x) => x.id === item.id);
+        if (idx >= 0) db[c][idx] = copy; else db[c].push(copy);
+        delete db.deleted[item.id];
+      }
+      persist();
+      return token.items.length;
+    }
+
+    /* ---------- Duplicati ---------- */
+
+    function phoneKey(phone) {
+      let d = String(phone || '').replace(/\D/g, '');
+      if (d.startsWith('00')) d = d.slice(2);
+      return d.length >= 8 ? d.slice(-9) : '';
+    }
+
+    /** Gruppi di contatti che sembrano la stessa persona (stessa email, stesso telefono o stesso nome e cognome).
+     *  Le coppie segnate come "non duplicati" (campo distinctFrom) vengono ignorate. */
+    function findDuplicates() {
+      const buckets = new Map();
+      const add = (key, c) => { if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push(c); };
+      for (const c of db.contacts) {
+        if (c.email) add('e:' + c.email.trim().toLowerCase(), c);
+        const ph = phoneKey(c.phone);
+        if (ph) add('p:' + ph, c);
+        if (c.firstName && c.lastName) add('n:' + U.norm(c.firstName + ' ' + c.lastName), c);
+      }
+      const parent = new Map(db.contacts.map((c) => [c.id, c.id]));
+      const find = (id) => { while (parent.get(id) !== id) id = parent.get(id); return id; };
+      const distinct = (a, b) => (a.distinctFrom || []).includes(b.id) || (b.distinctFrom || []).includes(a.id);
+      for (const list of buckets.values()) {
+        for (let i = 0; i < list.length; i++) {
+          for (let j = i + 1; j < list.length; j++) {
+            if (list[i].id === list[j].id || distinct(list[i], list[j])) continue;
+            parent.set(find(list[i].id), find(list[j].id));
+          }
+        }
+      }
+      const groups = new Map();
+      for (const c of db.contacts) {
+        const r = find(c.id);
+        if (!groups.has(r)) groups.set(r, []);
+        groups.get(r).push(c);
+      }
+      const filled = (c) => Object.values(c).filter((v) => v && (!Array.isArray(v) || v.length)).length;
+      return [...groups.values()].filter((g) => g.length > 1)
+        .map((g) => g.sort((a, b) => filled(b) - filled(a) || (a.createdAt || '').localeCompare(b.createdAt || '')))
+        .sort((a, b) => contactName(a[0]).localeCompare(contactName(b[0]), 'it'));
+    }
+
+    /** Segna un gruppo di contatti come persone diverse: non verranno più proposti come duplicati. */
+    function markDistinct(ids) {
+      return updateMany('contacts', ids, (c) => ({
+        distinctFrom: [...new Set([...(c.distinctFrom || []), ...ids.filter((id) => id !== c.id)])],
+      }));
+    }
+
+    const MERGE_FIELDS = ['firstName', 'lastName', 'company', 'role', 'email', 'phone', 'city', 'category',
+      'website', 'linkedin', 'birthday', 'cadenceDays'];
+
+    /** Unisce più contatti in uno: completa i campi vuoti, unisce tag e note e sposta su di esso
+     *  attività, interazioni e progetti degli altri, che vengono poi eliminati. */
+    function mergeContacts(keepId, otherIds) {
+      const keep = get('contacts', keepId);
+      const others = otherIds.filter((id) => id !== keepId).map((id) => get('contacts', id)).filter(Boolean);
+      if (!keep || !others.length) return keep;
+      const stamp = now();
+      const merged = { ...keep };
+      for (const o of others) {
+        for (const f of MERGE_FIELDS) if (!merged[f] && o[f]) merged[f] = o[f];
+        merged.tags = [...merged.tags, ...o.tags];
+        const notes = (o.notes || '').trim();
+        if (notes && !(merged.notes || '').includes(notes)) merged.notes = [merged.notes, notes].filter(Boolean).join('\n\n');
+        if (U.isISODate(o.followUpDate) && (!U.isISODate(merged.followUpDate) || o.followUpDate < merged.followUpDate)) merged.followUpDate = o.followUpDate;
+        if (o.createdAt && o.createdAt < (merged.createdAt || stamp)) merged.createdAt = o.createdAt;
+      }
+      const gone = new Set(others.map((o) => o.id));
+      merged.tags = U.parseTags(merged.tags);
+      merged.distinctFrom = (merged.distinctFrom || []).filter((id) => !gone.has(id));
+      merged.updatedAt = stamp;
+      db.contacts[db.contacts.findIndex((x) => x.id === keepId)] = merged;
+      const touch = (x) => { x.updatedAt = stamp; };
+      db.tasks.forEach((t) => { if (gone.has(t.contactId)) { t.contactId = keepId; touch(t); } });
+      db.interactions.forEach((i) => { if (gone.has(i.contactId)) { i.contactId = keepId; touch(i); } });
+      db.projects.forEach((p) => {
+        if (p.contactIds.some((id) => gone.has(id))) {
+          p.contactIds = [...new Set(p.contactIds.map((id) => (gone.has(id) ? keepId : id)))];
+          touch(p);
+        }
+      });
+      dropWhere('contacts', (c) => gone.has(c.id), stamp);
+      persist();
+      return merged;
     }
 
     /** Registra un'interazione e aggiorna il follow-up del contatto:
@@ -466,10 +637,11 @@
       });
     }
 
-    function contactsCSV() {
+    function contactsCSV(ids) {
       const header = ['Nome', 'Cognome', 'Azienda', 'Ruolo', 'Email', 'Telefono', 'Città', 'Categoria',
         'Tag', 'Sito', 'LinkedIn', 'Compleanno', 'Note', 'Ultimo contatto', 'Prossimo follow-up'];
-      const rows = sortContacts(db.contacts).map((c) => [
+      const only = ids ? new Set(ids) : null;
+      const rows = sortContacts(only ? db.contacts.filter((c) => only.has(c.id)) : db.contacts).map((c) => [
         c.firstName, c.lastName, c.company, c.role, c.email, c.phone, c.city,
         LABELS.category[c.category] || '', c.tags.join(', '), c.website, c.linkedin, c.birthday, c.notes,
         lastInteractionDate(c.id) || '', (followUpOf(c) || {}).due || '',
@@ -488,7 +660,8 @@
     }
 
     return {
-      LABELS, subscribe, all, get, save, remove, removalImpact, logInteraction, mergeData, syncPayload, matchesPayload,
+      LABELS, subscribe, all, get, save, remove, removeMany, updateMany, undoable, restore, removalImpact,
+      findDuplicates, markDistinct, mergeContacts, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
       tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
       isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
