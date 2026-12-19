@@ -17,12 +17,18 @@
     } catch (e) {
       const mem = new Map();
       setTimeout(() => UI.toast('Il browser non consente il salvataggio: i dati andranno persi alla chiusura.', 'error'), 500);
-      return { getItem: (key) => (mem.has(key) ? mem.get(key) : null), setItem: (key, v) => mem.set(key, String(v)) };
+      return {
+        getItem: (key) => (mem.has(key) ? mem.get(key) : null),
+        setItem: (key, v) => mem.set(key, String(v)),
+        removeItem: (key) => mem.delete(key),
+      };
     }
   }
 
   CRM.STORAGE_KEY = root.CRMStore.STORAGE_KEY;
-  const store = (CRM.store = root.CRMStore.createStore(pickStorage()));
+  const storage = pickStorage();
+  const store = (CRM.store = root.CRMStore.createStore(storage));
+  const sync = (CRM.sync = root.CRMSync.createSync({ store, storage }));
   const V = CRM.views;
   const F = CRM.forms;
   const state = CRM.viewState;
@@ -94,7 +100,10 @@
   }
 
   window.addEventListener('hashchange', () => { closeSearch(); render(false); });
-  store.subscribe(() => render(true));
+  store.subscribe(() => {
+    render(true);
+    sync.onLocalChange();
+  });
 
   /* ---------- Azioni (delegazione degli eventi) ---------- */
 
@@ -161,6 +170,10 @@
     },
     'import-contacts': importContacts,
     'load-demo': async () => {
+      if (sync.isConfigured()) {
+        UI.toast('Con la sincronizzazione attiva i dati di esempio finirebbero su tutti i dispositivi: disconnettila prima.', 'warn');
+        return;
+      }
       if (!store.isEmpty()) {
         const ok = await UI.confirm('I dati di esempio sostituiranno tutti i dati attuali. Continuare?', { okLabel: 'Carica esempio', danger: true });
         if (!ok) return;
@@ -169,9 +182,30 @@
       location.hash = '#/';
       UI.toast('Dati di esempio caricati');
     },
-    reset: async () => {
-      const ok = await UI.confirm('Cancellare tutti i contatti, le attività, i progetti e il diario da questo browser? L\'operazione non si può annullare.', { okLabel: 'Cancella tutto', danger: true, title: 'Cancella tutti i dati' });
+    'sync-setup': () => F.syncSetup(),
+    'sync-now': () => syncNow(),
+    'sync-indicator': () => {
+      if (sync.status.state === 'error') location.hash = '#/dati';
+      else syncNow();
+    },
+    'sync-disconnect': async () => {
+      const pending = sync.hasPendingChanges();
+      const ok = await UI.confirm(
+        `Disconnettere questo dispositivo dalla sincronizzazione? I dati restano qui e nel repository, ma smetteranno di aggiornarsi a vicenda.${pending ? ' Attenzione: ci sono modifiche non ancora caricate.' : ''}`,
+        { okLabel: 'Disconnetti', danger: true, title: 'Disconnetti' },
+      );
       if (!ok) return;
+      sync.disconnect();
+      UI.toast('Sincronizzazione disconnessa');
+    },
+    reset: async () => {
+      const synced = sync.isConfigured();
+      const msg = synced
+        ? 'Cancellare tutti i dati da questo browser? La sincronizzazione verrà disconnessa su questo dispositivo; i dati nel repository GitHub e sugli altri dispositivi restano intatti.'
+        : 'Cancellare tutti i contatti, le attività, i progetti e il diario da questo browser? L\'operazione non si può annullare.';
+      const ok = await UI.confirm(msg, { okLabel: 'Cancella tutto', danger: true, title: 'Cancella tutti i dati' });
+      if (!ok) return;
+      if (synced) sync.disconnect();
       store.reset();
       location.hash = '#/';
       UI.toast('Tutti i dati sono stati cancellati');
@@ -369,7 +403,7 @@
           body: `<p>Come vuoi importare <strong>${U.esc(file.name)}</strong>?</p>
             <ul class="choice-help">
               <li><strong>Unisci</strong>: aggiunge gli elementi nuovi e aggiorna quelli modificati più di recente nel backup.</li>
-              <li><strong>Sostituisci</strong>: cancella i dati attuali e li rimpiazza con quelli del backup.</li>
+              <li><strong>Sostituisci</strong>: cancella i dati attuali e li rimpiazza con quelli del backup${sync.isConfigured() ? ' (anche sugli altri dispositivi sincronizzati)' : ''}.</li>
             </ul>`,
           footer: `<button type="button" class="btn" data-close>Annulla</button>
             <button type="button" class="btn danger" data-mode="replace">Sostituisci</button>
@@ -418,6 +452,64 @@
   }));
 
   render(false);
+
+  /* ---------- Sincronizzazione ---------- */
+
+  const indicator = document.getElementById('sync-indicator');
+  const INDICATOR_ICON = { ok: 'cloud', pending: 'cloud', syncing: 'refresh', offline: 'cloudOff', error: 'alert', idle: 'cloud' };
+
+  const storageNote = document.getElementById('storage-note');
+
+  function updateIndicator(st) {
+    storageNote.textContent = st.state === 'off'
+      ? 'I dati restano in questo browser.'
+      : 'Dati sincronizzati con GitHub.';
+    indicator.hidden = st.state === 'off';
+    if (indicator.hidden) return;
+    const [label, tone] = CRM.SYNC_STATE[st.state] || CRM.SYNC_STATE.idle;
+    indicator.className = `sync-indicator ${tone} ${st.state === 'syncing' ? 'spinning' : ''}`;
+    indicator.querySelector('.sync-icon').innerHTML = UI.icon(INDICATOR_ICON[st.state] || 'cloud');
+    indicator.querySelector('.sync-label').textContent = st.state === 'ok' ? 'Sincronizzato' : label.split(':')[0];
+    const when = st.lastSyncAt ? ` · ultima: ${new Date(st.lastSyncAt).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}` : '';
+    indicator.title = `${label}${st.message ? ' — ' + st.message : ''}${when}. Clic per sincronizzare.`;
+    indicator.setAttribute('aria-label', indicator.title);
+  }
+
+  let lastShownState = sync.status.state;
+  sync.subscribe((st) => {
+    updateIndicator(st);
+    const settled = !['syncing', 'pending'].includes(st.state);
+    if (settled && (current.page === 'data' || current.page === 'dashboard') && lastShownState !== st.state) render(true);
+    if (settled) lastShownState = st.state;
+  });
+  updateIndicator(sync.status);
+
+  async function syncNow() {
+    if (!sync.isConfigured()) { F.syncSetup(); return; }
+    try {
+      const r = await sync.sync();
+      const got = r && r.pulled ? r.pulled.added + r.pulled.updated + r.pulled.removed : 0;
+      UI.toast(got ? `Sincronizzato: ${got} ${got === 1 ? 'modifica ricevuta' : 'modifiche ricevute'}` : 'Tutto sincronizzato');
+    } catch (err) {
+      UI.toast(err.message, 'error');
+    }
+  }
+
+  // Scarica le novità all'apertura, quando si torna sull'app, al ritorno della rete e ogni pochi minuti.
+  const lastAgo = () => (sync.status.lastSyncAt ? Date.now() - new Date(sync.status.lastSyncAt).getTime() : Infinity);
+  if (sync.isConfigured()) sync.sync({ quiet: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!sync.isConfigured()) return;
+    if (document.visibilityState === 'visible' && lastAgo() > 20000) sync.sync({ quiet: true });
+    if (document.visibilityState === 'hidden' && sync.hasPendingChanges()) sync.sync({ quiet: true });
+  });
+  window.addEventListener('online', () => { if (sync.isConfigured()) sync.sync({ quiet: true }); });
+  setInterval(() => {
+    if (sync.isConfigured() && document.visibilityState === 'visible' && lastAgo() > 4 * 60000) sync.sync({ quiet: true });
+  }, 60000);
+  window.addEventListener('beforeunload', (e) => {
+    if (sync.hasPendingChanges()) { sync.sync({ quiet: true }); e.preventDefault(); e.returnValue = ''; }
+  });
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

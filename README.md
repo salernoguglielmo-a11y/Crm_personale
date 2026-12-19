@@ -14,6 +14,7 @@ Si può usare dal computer e dal telefono (installabile come app) e funziona anc
 | **Attività** | Cose da fare con stato (da fare, in corso, in attesa, fatto), priorità, scadenza, progetto e contatto collegati. Vista a elenco raggruppata per scadenza oppure a **bacheca** con trascinamento. |
 | **Progetti** | Archivio dei progetti che segui: stato, priorità, date, obiettivi, avanzamento calcolato dalle attività, persone coinvolte, **risorse e link** (documenti, cartelle condivise, repository…) e un **diario del progetto**. |
 | **Diario** | Tutte le chiamate, email, incontri, messaggi e note in ordine cronologico, filtrabili per tipo e testo. |
+| **Sincronizzazione** | Gli stessi dati su computer, telefono e tablet tramite un tuo repository GitHub privato: le modifiche si caricano da sole pochi secondi dopo averle fatte e si scaricano quando apri l'app. Ogni salvataggio è un commit, quindi hai lo storico completo delle versioni. |
 | **Dati** | Backup e ripristino completo (JSON), import di contatti da CSV (Google Contatti, Outlook, Excel) o vCard (`.vcf`, rubrica del telefono), export CSV, dati di esempio. |
 
 Altre comodità: ricerca globale (tasto <kbd>/</kbd>), menu "Nuovo" (tasto <kbd>N</kbd>), aggiunta rapida di attività
@@ -35,14 +36,42 @@ Poi apri <http://localhost:8080>. In alternativa puoi aprire direttamente `index
 L'app è un insieme di file statici: puoi pubblicarla su un qualunque hosting statico (GitHub Pages, Netlify,
 Cloudflare Pages…) e aprirla dal telefono. Da lì usa "Aggiungi alla schermata Home" per installarla come app.
 
-> **Importante:** i dati vengono salvati nel browser del dispositivo che stai usando (localStorage)
-> e **non** vengono sincronizzati automaticamente tra dispositivi. Per spostarli usa *Dati → Esporta backup*
-> su un dispositivo e *Importa backup → Unisci* sull'altro. La Home ti ricorda di fare un backup
-> se l'ultimo risale a più di 14 giorni fa.
+I dati vengono salvati nel browser del dispositivo che stai usando. Per averli ovunque attiva la sincronizzazione
+(sotto). Senza sincronizzazione puoi spostarli a mano con *Dati → Esporta backup* e *Importa backup → Unisci*;
+la Home ti ricorda di fare un backup se l'ultimo risale a più di 14 giorni fa.
+
+## Sincronizzazione tra dispositivi
+
+I dati vengono salvati in un file JSON (`crm-dati.json`) dentro un **repository GitHub privato dedicato**.
+Ogni dispositivo legge il file, lo unisce ai propri dati e carica il risultato:
+
+- per ogni elemento vince la modifica più recente, e le eliminazioni si propagano agli altri dispositivi;
+- se due dispositivi salvano nello stesso momento, l'app riunisce i dati e riprova da sola;
+- le modifiche vengono caricate pochi secondi dopo averle fatte; le novità si scaricano all'apertura,
+  quando torni sull'app, al ritorno della connessione e ogni pochi minuti;
+- ogni salvataggio è un commit: dalla cronologia del repository puoi recuperare qualunque versione precedente.
+
+**Configurazione (una volta sola):**
+
+1. Crea su GitHub un [nuovo repository](https://github.com/new) **privato**, ad esempio `crm-dati`.
+   Non usare il repository dell'app: è pubblico, e l'app rifiuta comunque i repository pubblici.
+2. Crea un [token fine-grained](https://github.com/settings/personal-access-tokens/new):
+   *Repository access → Only select repositories* → solo il repository dei dati;
+   *Permissions → Repository permissions → Contents → Read and write*. Imposta una scadenza a tuo piacere.
+3. Nell'app apri *Dati → Configura la sincronizzazione* e inserisci utente GitHub, nome del repository e token.
+   Ripeti sugli altri dispositivi con lo stesso repository e lo stesso token.
+
+Il token viene salvato solo nel browser di ciascun dispositivo e dà accesso esclusivamente al repository dei dati.
+Se lo perdi o temi che sia stato esposto, revocalo da GitHub e creane uno nuovo. Quando scade, l'app te lo segnala e
+basta inserire quello nuovo in *Dati → Impostazioni*.
+
+Note: "Cancella tutti i dati" su un dispositivo sincronizzato cancella solo quel browser e lo disconnette
+(il repository resta intatto); i dati di esempio si possono caricare solo con la sincronizzazione disattivata.
 
 ## Privacy
 
-Nessun dato esce dal tuo browser: non ci sono server, analytics o servizi esterni.
+Non ci sono server, analytics o servizi esterni: senza sincronizzazione nessun dato esce dal tuo browser;
+con la sincronizzazione i dati vanno solo nel tuo repository GitHub privato.
 I file di backup ed export (`crm-backup-*.json`, `contatti-*.csv`, `*.vcf`) sono esclusi dal repository
 tramite `.gitignore`, così non finiscono per errore su GitHub.
 
@@ -56,9 +85,10 @@ js/store.js           archivio dati: CRUD, follow-up, statistiche, import/export
 js/ui.js              icone, finestre modali, moduli, notifiche
 js/forms.js           moduli per contatti, attività, progetti, interazioni
 js/views.js           pagine dell'app
+js/sync.js            sincronizzazione con un repository GitHub privato
 js/app.js             avvio, navigazione, eventi, ricerca, scorciatoie
 sw.js                 service worker per l'uso offline
-tests/                test automatici dell'archivio dati
+tests/                test automatici (archivio dati e sincronizzazione)
 ```
 
 JavaScript puro, senza framework né build. I test richiedono solo Node.js 18+:
@@ -69,6 +99,5 @@ npm test
 
 ## Possibili sviluppi
 
-- Sincronizzazione automatica tra dispositivi (ad es. salvando il backup in un repository privato o su un cloud personale).
 - Promemoria/notifiche per scadenze e follow-up.
 - Allegati e modelli di progetto ricorrenti.

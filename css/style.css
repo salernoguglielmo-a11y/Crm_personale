@@ -483,6 +483,39 @@ a.tr:hover { background: var(--surface-2); text-decoration: none; }
 .data-grid p { color: var(--text-2); font-size: .92rem; }
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 
+/* ---------- Sincronizzazione ---------- */
+
+.sync-indicator {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+  color: var(--text-2); font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; margin-left: auto;
+}
+.sync-indicator[hidden] { display: none; }
+.sync-indicator:hover { border-color: var(--border-strong); color: var(--text); }
+.sync-indicator + .quick-add-wrap { margin-left: 0; }
+.sync-indicator.ok .sync-icon { color: var(--ok); }
+.sync-indicator.warn .sync-icon { color: var(--warn); }
+.sync-indicator.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: var(--danger-soft); }
+.sync-icon { display: inline-flex; }
+.sync-indicator.spinning .sync-icon .icon { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sync-pill { padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 650; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+.sync-pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.sync-pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.sync-pill.danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.sync-card .card-head h2 .icon { color: var(--accent-2); }
+.sync-msg { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; }
+.sync-msg.danger { background: var(--danger-soft); color: var(--danger); }
+.sync-msg.warn { background: var(--warn-soft); color: var(--warn); }
+.sync-help { margin-bottom: 16px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: .9rem; }
+.sync-help ol { margin: 0 0 10px; padding-left: 20px; }
+.sync-help li { margin-bottom: 6px; }
+.sync-help p:last-child { margin-bottom: 0; }
+.form-error { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-weight: 550; font-size: .9rem; }
+.banner-error { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
+.banner-error > .icon { color: var(--danger); }
+.btn:disabled { opacity: .6; cursor: progress; }
+
 /* ---------- Stati vuoti ---------- */
 
 .empty { text-align: center; padding: 48px 20px; background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--radius); }

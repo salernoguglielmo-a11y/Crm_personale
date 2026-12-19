@@ -162,6 +162,19 @@
 
   function backupBanner() {
     const s = S();
+    const sync = CRM.sync;
+    if (sync && sync.isConfigured()) {
+      const st = sync.status;
+      if (st.state === 'error') {
+        return `<div class="banner banner-error">
+            ${icon('alert')}
+            <p><strong>La sincronizzazione non riesce.</strong> ${esc(st.message)}</p>
+            <a class="btn small" href="#/dati">Dettagli</a>
+          </div>`;
+      }
+      const lastSync = st.lastSyncAt ? U.daysBetween(U.toISO(new Date(st.lastSyncAt)), U.today()) : null;
+      if (lastSync !== null && lastSync < 14) return '';
+    }
     const last = s.meta.lastBackupAt;
     const days = last ? U.daysBetween(U.toISO(new Date(last)), U.today()) : null;
     if (last && days < 14) return '';
@@ -170,7 +183,7 @@
       : 'Non hai ancora esportato un backup dei tuoi dati.';
     return `<div class="banner">
         ${icon('alert')}
-        <p><strong>${esc(msg)}</strong> I dati sono salvati solo in questo browser: un backup ti protegge se cancelli la cronologia o cambi dispositivo.</p>
+        <p><strong>${esc(msg)}</strong> I dati sono salvati solo in questo browser: un backup ti protegge se cancelli la cronologia o cambi dispositivo. Oppure attiva la <a href="#/dati">sincronizzazione</a>.</p>
         <button type="button" class="btn small" data-action="export-json">${icon('download')} Esporta ora</button>
       </div>`;
   }
@@ -703,6 +716,58 @@
 
   /* ---------- Dati ---------- */
 
+  const SYNC_STATE = {
+    off: ['Non attiva', ''],
+    idle: ['In attesa', ''],
+    pending: ['Modifiche da caricare', 'warn'],
+    syncing: ['Sincronizzazione in corso…', ''],
+    ok: ['Sincronizzato', 'ok'],
+    offline: ['Offline: riproverò in automatico', 'warn'],
+    error: ['Errore', 'danger'],
+  };
+  CRM.SYNC_STATE = SYNC_STATE;
+
+  function lastSyncLabel(iso) {
+    if (!iso) return 'mai';
+    const d = new Date(iso);
+    const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return `${U.relDate(U.toISO(d))}, alle ${time}`;
+  }
+
+  function syncCard() {
+    const sync = CRM.sync;
+    const cfg = sync && sync.settings;
+    if (!cfg) {
+      return `<section class="card span-2 sync-card">
+          ${cardHead(`${icon('cloud')} Sincronizzazione tra dispositivi`)}
+          <p>Tieni gli stessi dati su computer, telefono e tablet. I dati vengono salvati in un tuo <strong>repository GitHub privato</strong>
+            e ogni dispositivo scarica e carica le modifiche in automatico. Ogni salvataggio resta nella cronologia del repository,
+            quindi puoi sempre recuperare una versione precedente.</p>
+          <div class="btn-row"><button type="button" class="btn primary" data-action="sync-setup">${icon('cloud')} Configura la sincronizzazione</button></div>
+        </section>`;
+    }
+    const st = sync.status;
+    const [label, tone] = SYNC_STATE[st.state] || SYNC_STATE.idle;
+    const repoUrl = `https://github.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`;
+    return `<section class="card span-2 sync-card">
+        ${cardHead(`${icon('cloud')} Sincronizzazione tra dispositivi`, `<span class="sync-pill ${tone}">${esc(label)}</span>`)}
+        <dl class="kv">
+          <dt>Repository</dt><dd><a href="${repoUrl}" target="_blank" rel="noopener">${esc(cfg.owner)}/${esc(cfg.repo)}</a></dd>
+          <dt>File</dt><dd><code>${esc(cfg.path)}</code>${cfg.branch ? ` <span class="muted small">sul ramo ${esc(cfg.branch)}</span>` : ''}</dd>
+          <dt>Questo dispositivo</dt><dd>${esc(cfg.device)}</dd>
+          <dt>Ultima sincronizzazione</dt><dd>${esc(lastSyncLabel(st.lastSyncAt))}</dd>
+        </dl>
+        ${st.message ? `<p class="sync-msg ${tone}">${esc(st.message)}</p>` : ''}
+        <p class="muted small">Le modifiche vengono caricate pochi secondi dopo averle fatte e scaricate all'apertura dell'app e quando ci torni.
+          Lo storico delle versioni è nei <a href="${repoUrl}/commits" target="_blank" rel="noopener">commit del repository</a>.</p>
+        <div class="btn-row">
+          <button type="button" class="btn primary" data-action="sync-now" ${st.state === 'syncing' ? 'disabled' : ''}>${icon('refresh')} Sincronizza ora</button>
+          <button type="button" class="btn" data-action="sync-setup">${icon('edit')} Impostazioni</button>
+          <button type="button" class="btn danger-ghost" data-action="sync-disconnect">Disconnetti questo dispositivo</button>
+        </div>
+      </section>`;
+  }
+
   function dataPage() {
     const s = S();
     const n = s.counts();
@@ -710,8 +775,11 @@
     let size = 0;
     try { size = (localStorage.getItem(CRM.STORAGE_KEY) || '').length; } catch (e) { size = 0; }
     return `
-      <div class="page-head"><div><h1>Dati e backup</h1><p class="muted">I dati restano nel tuo browser, su questo dispositivo. Nessun server, nessun account.</p></div></div>
+      <div class="page-head"><div><h1>Dati e backup</h1><p class="muted">${CRM.sync && CRM.sync.isConfigured()
+        ? 'I dati sono salvati in questo browser e sincronizzati con il tuo repository GitHub privato.'
+        : 'I dati restano nel tuo browser, su questo dispositivo. Nessun server, nessun account.'}</p></div></div>
       <div class="data-grid">
+        ${syncCard()}
         <section class="card">
           ${cardHead('Riepilogo')}
           <dl class="kv">

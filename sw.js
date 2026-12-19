@@ -1,9 +1,9 @@
 /* CRM Personale — service worker: rende l'app utilizzabile anche offline.
  * Strategia "rete prima, poi cache": online si usa sempre la versione più recente. */
-const CACHE = 'crm-personale-v1';
+const CACHE = 'crm-personale-v2';
 const ASSETS = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icons/icon.svg',
-  'js/utils.js', 'js/store.js', 'js/ui.js', 'js/forms.js', 'js/views.js', 'js/app.js',
+  'js/utils.js', 'js/store.js', 'js/ui.js', 'js/forms.js', 'js/views.js', 'js/sync.js', 'js/app.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -20,6 +20,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  // Solo i file dell'app: le chiamate a GitHub (sincronizzazione) non passano mai dalla cache.
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(req)

@@ -186,5 +186,68 @@
     });
   }
 
-  CRM.forms = { contact, task, project, interaction, confirmDelete };
+  /* ---------- Sincronizzazione ---------- */
+
+  function syncSetup() {
+    const sync = CRM.sync;
+    const current = sync.settings;
+    const intro = `<div class="sync-help">
+        <p><strong>Una tantum, su GitHub</strong> (dal computer è più comodo):</p>
+        <ol>
+          <li>Crea un <a href="https://github.com/new" target="_blank" rel="noopener">nuovo repository</a> <strong>privato</strong>
+            dedicato ai dati, ad esempio <code>crm-dati</code>. Non usare il repository dell'app se è pubblico.</li>
+          <li>Crea un <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">token "fine-grained"</a>:
+            in <em>Repository access</em> scegli <em>Only select repositories</em> e seleziona solo il repository dei dati;
+            in <em>Permissions → Repository permissions</em> imposta <em>Contents</em> su <em>Read and write</em>. Copia il token.</li>
+        </ol>
+        <p><strong>Su ogni dispositivo</strong>: compila questo modulo con lo stesso repository e lo stesso token.
+          I dati già presenti vengono uniti a quelli del repository, senza perdere nulla.</p>
+        <p class="muted small">Il token resta salvato solo in questo browser e serve unicamente a leggere e scrivere il file dei dati.</p>
+      </div>`;
+    const fields = [
+      { name: 'owner', label: 'Utente o organizzazione GitHub', required: true, placeholder: 'es. mario-rossi' },
+      { name: 'repo', label: 'Repository dei dati', required: true, placeholder: 'crm-dati' },
+      { name: 'token', label: 'Token di accesso', type: 'password', full: true, required: !current,
+        placeholder: current ? 'Lascia vuoto per mantenere quello attuale' : 'github_pat_…',
+        hint: 'Inizia di solito con "github_pat_".' },
+      { name: 'device', label: 'Nome di questo dispositivo', placeholder: 'es. Portatile, Telefono', hint: 'Compare nella cronologia del repository.' },
+      { name: 'path', label: 'File dei dati', placeholder: 'crm-dati.json', hint: 'Facoltativo.' },
+      { name: 'branch', label: 'Ramo', placeholder: 'quello principale', hint: 'Facoltativo: lascia vuoto.' },
+    ];
+    const values = current || { repo: 'crm-dati', path: 'crm-dati.json', device: root.CRMSync.guessDevice() };
+    const m = UI.form({
+      title: current ? 'Impostazioni di sincronizzazione' : 'Configura la sincronizzazione',
+      intro,
+      fields,
+      values,
+      submitLabel: current ? 'Salva e sincronizza' : 'Connetti e sincronizza',
+      onSubmit(v) {
+        const btn = m.el.querySelector('[data-submit]');
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Connessione…';
+        sync.connect(v).then(() => {
+          m.close();
+          UI.toast('Sincronizzazione attiva');
+        }).catch((err) => {
+          btn.disabled = false;
+          btn.textContent = label;
+          let box = m.el.querySelector('.form-error');
+          if (!box) {
+            box = document.createElement('p');
+            box.className = 'form-error';
+            box.setAttribute('role', 'alert');
+            m.el.querySelector('.form').prepend(box);
+          }
+          box.textContent = err.message || 'Connessione non riuscita.';
+          box.scrollIntoView({ block: 'nearest' });
+        });
+        return false;
+      },
+    });
+    m.el.querySelector('.modal').classList.add('modal-wide');
+    return m;
+  }
+
+  CRM.forms = { contact, task, project, interaction, confirmDelete, syncSetup };
 })(window);

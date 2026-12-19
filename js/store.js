@@ -55,8 +55,19 @@
       tasks: [],
       projects: [],
       interactions: [],
+      deleted: {}, // id -> data di eliminazione: serve alla sincronizzazione per propagare le eliminazioni
       meta: { createdAt: new Date().toISOString(), lastBackupAt: null },
     };
+  }
+
+  /** JSON con chiavi ordinate: due contenuti uguali producono sempre la stessa stringa. */
+  function stableStringify(v) {
+    if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).sort().filter((k) => v[k] !== undefined)
+        .map((k) => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
+    }
+    return JSON.stringify(v ?? null);
   }
 
   /** Porta dati di qualunque provenienza (import, versioni precedenti) alla forma attesa. */
@@ -67,6 +78,9 @@
       db[c] = Array.isArray(raw[c]) ? raw[c].filter((x) => x && typeof x === 'object' && x.id) : [];
     }
     db.meta = { ...db.meta, ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}) };
+    if (raw.deleted && typeof raw.deleted === 'object' && !Array.isArray(raw.deleted)) {
+      for (const [id, at] of Object.entries(raw.deleted)) if (typeof at === 'string') db.deleted[id] = at;
+    }
     db.contacts.forEach((c) => { c.tags = U.parseTags(c.tags); });
     db.projects.forEach((p) => {
       p.tags = U.parseTags(p.tags);
@@ -154,17 +168,28 @@
     }
 
     function remove(coll, id) {
-      db[coll] = db[coll].filter((x) => x.id !== id);
+      const stamp = now();
+      const drop = (c, test) => {
+        db[c] = db[c].filter((x) => {
+          if (!test(x)) return true;
+          db.deleted[x.id] = stamp;
+          return false;
+        });
+      };
+      const touch = (x, change) => { change(x); x.updatedAt = stamp; };
+      drop(coll, (x) => x.id === id);
       if (coll === 'contacts') {
-        db.tasks.forEach((t) => { if (t.contactId === id) t.contactId = ''; });
-        db.projects.forEach((p) => { p.contactIds = p.contactIds.filter((c) => c !== id); });
-        db.interactions = db.interactions.filter((i) => !(i.contactId === id && !i.projectId));
-        db.interactions.forEach((i) => { if (i.contactId === id) i.contactId = ''; });
+        db.tasks.forEach((t) => { if (t.contactId === id) touch(t, () => { t.contactId = ''; }); });
+        db.projects.forEach((p) => {
+          if (p.contactIds.includes(id)) touch(p, () => { p.contactIds = p.contactIds.filter((c) => c !== id); });
+        });
+        drop('interactions', (i) => i.contactId === id && !i.projectId);
+        db.interactions.forEach((i) => { if (i.contactId === id) touch(i, () => { i.contactId = ''; }); });
       }
       if (coll === 'projects') {
-        db.tasks = db.tasks.filter((t) => t.projectId !== id);
-        db.interactions = db.interactions.filter((i) => !(i.projectId === id && !i.contactId));
-        db.interactions.forEach((i) => { if (i.projectId === id) i.projectId = ''; });
+        drop('tasks', (t) => t.projectId === id);
+        drop('interactions', (i) => i.projectId === id && !i.contactId);
+        db.interactions.forEach((i) => { if (i.projectId === id) touch(i, () => { i.projectId = ''; }); });
       }
       persist();
     }
@@ -314,31 +339,71 @@
       if (!parsed || typeof parsed !== 'object' || !COLLECTIONS.some((c) => Array.isArray(parsed[c]))) {
         throw new Error('Il file non sembra un backup del CRM.');
       }
+      if (mode !== 'replace') return mergeData(parsed);
       const incoming = normalizeDb(parsed);
-      const result = { added: 0, updated: 0 };
-      if (mode === 'replace') {
-        incoming.meta.lastBackupAt = db.meta.lastBackupAt;
-        db = incoming;
-        result.added = COLLECTIONS.reduce((n, c) => n + db[c].length, 0);
-      } else {
-        for (const c of COLLECTIONS) {
-          const byId = new Map(db[c].map((x, i) => [x.id, i]));
-          for (const item of incoming[c]) {
-            if (byId.has(item.id)) {
-              const idx = byId.get(item.id);
-              if ((item.updatedAt || '') > (db[c][idx].updatedAt || '')) {
-                db[c][idx] = item;
-                result.updated++;
-              }
-            } else {
-              db[c].push(item);
-              result.added++;
+      // Ciò che non è nel backup risulta eliminato: così la sostituzione vale anche per i dispositivi sincronizzati.
+      const keep = new Set(COLLECTIONS.flatMap((c) => incoming[c].map((x) => x.id)));
+      const stamp = now();
+      const deleted = { ...db.deleted, ...incoming.deleted };
+      for (const c of COLLECTIONS) for (const x of db[c]) if (!keep.has(x.id)) deleted[x.id] = stamp;
+      for (const id of keep) delete deleted[id];
+      incoming.deleted = deleted;
+      incoming.meta.lastBackupAt = db.meta.lastBackupAt;
+      db = incoming;
+      persist();
+      return { added: COLLECTIONS.reduce((n, c) => n + db[c].length, 0), updated: 0, removed: 0 };
+    }
+
+    /** Unisce dati provenienti da un backup o da un altro dispositivo.
+     *  Per ogni elemento vince la versione modificata più di recente; le eliminazioni si propagano. */
+    function mergeData(raw) {
+      const incoming = normalizeDb(raw);
+      const result = { added: 0, updated: 0, removed: 0 };
+      let tombstonesChanged = false;
+      for (const [id, at] of Object.entries(incoming.deleted)) {
+        if (!db.deleted[id] || at > db.deleted[id]) { db.deleted[id] = at; tombstonesChanged = true; }
+      }
+      const isDeleted = (x) => db.deleted[x.id] && db.deleted[x.id] >= (x.updatedAt || '');
+      for (const c of COLLECTIONS) {
+        const byId = new Map(db[c].map((x, i) => [x.id, i]));
+        for (const item of incoming[c]) {
+          if (isDeleted(item)) continue;
+          if (byId.has(item.id)) {
+            const idx = byId.get(item.id);
+            if ((item.updatedAt || '') > (db[c][idx].updatedAt || '')) {
+              db[c][idx] = item;
+              result.updated++;
             }
+          } else {
+            db[c].push(item);
+            byId.set(item.id, db[c].length - 1);
+            result.added++;
           }
         }
+        const before = db[c].length;
+        db[c] = db[c].filter((x) => !isDeleted(x));
+        result.removed += before - db[c].length;
       }
-      persist();
+      // Un elemento ricreato o modificato dopo l'eliminazione torna valido.
+      for (const c of COLLECTIONS) for (const x of db[c]) if (db.deleted[x.id]) { delete db.deleted[x.id]; tombstonesChanged = true; }
+      if (result.added || result.updated || result.removed || tombstonesChanged) persist();
       return result;
+    }
+
+    /** Contenuto da sincronizzare (senza le informazioni locali come la data dell'ultimo backup). */
+    function syncPayload() {
+      const out = { app: 'crm-personale', version: SCHEMA_VERSION, deleted: { ...db.deleted } };
+      for (const c of COLLECTIONS) out[c] = db[c].slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return out;
+    }
+
+    /** true se un contenuto remoto coincide con i dati locali. */
+    function matchesPayload(raw) {
+      const other = normalizeDb(raw);
+      const mine = syncPayload();
+      if (stableStringify(mine.deleted) !== stableStringify(other.deleted)) return false;
+      const sorted = (list) => list.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return COLLECTIONS.every((c) => stableStringify(mine[c]) === stableStringify(sorted(other[c])));
     }
 
     function contactKey(c) {
@@ -423,7 +488,7 @@
     }
 
     return {
-      LABELS, subscribe, all, get, save, remove, removalImpact, logInteraction,
+      LABELS, subscribe, all, get, save, remove, removalImpact, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
       tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
       isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
@@ -465,10 +530,10 @@
       { id: 'i4', type: 'note', date: d(-5), contactId: '', projectId: 'p2', summary: 'Kick-off interno: definiti obiettivi e calendario della candidatura.' },
       { id: 'i5', type: 'message', date: d(-50), contactId: 'c4', projectId: '', summary: 'Auguri e proposta di sentirci per l\'evento di primavera.' },
     ].map((i) => ({ ...base, ...i }));
-    return { version: SCHEMA_VERSION, contacts, projects, tasks, interactions, meta: { createdAt: ts, lastBackupAt: null } };
+    return { version: SCHEMA_VERSION, contacts, projects, tasks, interactions, deleted: {}, meta: { createdAt: ts, lastBackupAt: null } };
   }
 
-  const API = { createStore, normalizeDb, emptyDb, demoData, LABELS, STORAGE_KEY };
+  const API = { createStore, normalizeDb, emptyDb, demoData, stableStringify, LABELS, STORAGE_KEY };
   if (typeof module === 'object' && module.exports) module.exports = API;
   else root.CRMStore = API;
 })(typeof window !== 'undefined' ? window : globalThis);
