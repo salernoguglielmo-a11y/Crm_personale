@@ -40,6 +40,8 @@
 
   const ROUTES = {
     '': { page: 'dashboard', title: 'Home', nav: 'home' },
+    aziende: {page:'companies',title:'Aziende',nav:'aziende'},
+    opportunita: {page:'deals',title:'Opportunità',nav:'opportunita'},
     contatti: { page: 'contacts', title: 'Contatti', nav: 'contatti' },
     attivita: { page: 'tasks', title: 'Attività', nav: 'attivita' },
     progetti: { page: 'projects', title: 'Progetti', nav: 'progetti' },
@@ -55,6 +57,8 @@
 
   function renderPage(r) {
     switch (r.page) {
+      case 'companies': return CRM.network.companies(r.id);
+      case 'deals': return CRM.network.pipeline();
       case 'contacts': return r.id ? V.contactDetail(r.id) : V.contactsPage.render();
       case 'tasks': return V.tasksPage.render();
       case 'projects': return r.id ? V.projectDetail(r.id) : V.projectsPage.render();
@@ -119,6 +123,7 @@
 
   window.addEventListener('hashchange', () => { closeSearch(); UI.closeAll(); render(false); });
   store.subscribe(() => {
+    CRM.network.invalidate();
     render(true);
     sync.onLocalChange();
   });
@@ -133,7 +138,12 @@
     };
   }
 
+  let filterTimer;
   const actions = {
+    'page-contacts': el=>{state.contacts.page=Number(el.dataset.page);refreshList();window.scrollTo(0,0)},
+    'reset-contacts': ()=>{Object.assign(state.contacts,{q:'',category:'',tag:'',group:'',sector:'',level:'',network:'',quality:'',page:0});render()},
+    'new-deal': el=>F.project(null,{stage:'Contatto',contactIds:el.dataset.contact?[el.dataset.contact]:[]}),
+
     'new-contact': () => F.contact(null),
     'edit-contact': (el) => F.contact(el.dataset.id),
     'new-task': (el) => {
@@ -172,7 +182,7 @@
       V.contactsPage.updateSelection();
     },
     'filter-category': (el) => {
-      state.contacts.category = state.contacts.category === el.dataset.value ? '' : el.dataset.value;
+      state.contacts.page=0; state.contacts.category = state.contacts.category === el.dataset.value ? '' : el.dataset.value;
       refreshList();
     },
     'toggle-group': (el) => {
@@ -305,6 +315,8 @@
     if (!key) return;
     const [page, field] = key.split('.');
     state[page][field] = e.target.value;
+    clearTimeout(filterTimer);
+    if(page==='contacts'){state.contacts.page=0;if(field==='q'){filterTimer=setTimeout(refreshList,160);return;}}
     if (key === 'contacts.group' || key === 'contacts.sort') CRM.savePrefs();
     refreshList();
   });
@@ -572,8 +584,9 @@
   }
 
   async function importContacts() {
-    const file = await UI.pickFile('.csv,.vcf,.vcard,text/csv,text/vcard');
+    const file = await UI.pickFile('.zip,.csv,.vcf,.vcard,text/csv,text/vcard');
     if (!file) return;
+    if(await CRM.network.importLinkedIn(file))return;
     const isVcf = /\.vcf$|\.vcard$/i.test(file.name) || /BEGIN:VCARD/i.test(file.text.slice(0, 2000));
     const list = isVcf ? U.parseVCards(file.text) : store.contactsFromCSV(file.text);
     if (!list.length) {

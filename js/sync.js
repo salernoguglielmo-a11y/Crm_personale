@@ -147,22 +147,73 @@
       return r.data && r.data.content ? r.data.content.sha : null;
     }
 
+    // Base comune per il confronto a tre vie. Non include credenziali.
+    async function baseline(cfg, value) {
+      if (!root.indexedDB) return null;
+      const key = JSON.stringify([cfg.owner,cfg.repo,cfg.branch,cfg.path]);
+      try {
+        return await new Promise((resolve,reject)=>{
+          const req=root.indexedDB.open('crm-sync-base',1);
+          req.onupgradeneeded=()=>req.result.createObjectStore('snapshots');
+          req.onerror=req.onblocked=()=>reject(req.error);
+          req.onsuccess=()=>{
+            const db=req.result;
+            const tx=db.transaction('snapshots',value?'readwrite':'readonly');
+            const obj=tx.objectStore('snapshots');
+            const op=value?obj.put(value,key):obj.get(key);
+            tx.oncomplete=()=>{db.close();resolve(op.result)};
+            tx.onabort=()=>{db.close();reject(tx.error)};
+          };
+        });
+      } catch { return null; }
+    }
+
     async function syncOnce(cfg) {
       const remote = await readRemote(cfg);
       let pulled = null;
+      const previous=remote && cfg.lastSha && remote.sha!==cfg.lastSha ? await baseline(cfg) : null;
+      let combined=false;
       if (remote && remote.data) {
         if (remote.data.app && remote.data.app !== 'crm-personale') {
           throw new SyncError(`Il file "${cfg.path}" non sembra appartenere al CRM: indica un altro file.`, 'format');
         }
         applyingRemote = true;
-        try { pulled = store.mergeData(remote.data); } finally { applyingRemote = false; }
+        try {
+          // Unisci solo modifiche a campi distinti. Sul medesimo campo prevale la scheda più recente.
+          if(previous && previous.sha===cfg.lastSha && Array.isArray(previous.contacts) && Array.isArray(remote.data.contacts)){
+            const base=new Map(previous.contacts.map(c=>[c.id,c]));
+            const local=new Map(store.all('contacts').map(c=>[c.id,c]));
+            for(const other of remote.data.contacts){
+              const old=base.get(other.id), mine=local.get(other.id);
+              if(!old||!mine||mine.updatedAt===old.updatedAt||other.updatedAt===old.updatedAt)continue;
+              const newer=mine.updatedAt>other.updatedAt?mine:other;
+              const older=newer===mine?other:mine;
+              const merged={...newer};
+              let changed=false;
+              for(const field of ['firstName','lastName','company','role','phone','email','linkedin','website','city','birthday','notes','sector','level','network','category','tags','followUpDate','cadenceDays']){
+                const same=(a,b)=>JSON.stringify(a[field])===JSON.stringify(b[field]);
+                if(same(newer,old)&&!same(older,old)&&older[field]!==undefined){
+                  merged[field]=older[field];changed=true;
+                }
+              }
+              if(changed){
+                merged.updatedAt=new Date(Math.max(Date.parse(now()),Date.parse(newer.updatedAt)+1)).toISOString();
+                Object.assign(other,merged);combined=true;
+              }
+            }
+          }
+          pulled=store.mergeData(remote.data);
+        } finally { applyingRemote = false; }
       }
-      const needPush = !remote || !remote.data || !store.matchesPayload(remote.data);
+      const needPush = combined || !remote || !remote.data || !store.matchesPayload(remote.data);
       let sha = remote ? remote.sha : null;
+      let saved=remote?.data;
       if (needPush) {
         const payload = { ...store.syncPayload(), updatedAt: now(), device: cfg.device || '' };
-        sha = await writeRemote(cfg, JSON.stringify(payload, null, 1), remote && remote.sha);
+        saved=payload;
+        sha = await writeRemote(cfg, JSON.stringify(payload), remote && remote.sha);
       }
+      if(sha && saved && (sha!==cfg.lastSha || !cfg.hasBase)){ cfg.hasBase=!!(await baseline(cfg,{sha,contacts:saved.contacts})); }
       return { pulled, pushed: needPush, sha };
     }
 

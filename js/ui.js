@@ -305,6 +305,7 @@
       input.addEventListener('change', () => {
         const file = input.files && input.files[0];
         if (!file) return resolve(null);
+        if (/\.zip$/i.test(file.name)) return resolve({name:file.name,blob:file});
         const reader = new FileReader();
         reader.onload = () => resolve({ name: file.name, text: String(reader.result) });
         reader.onerror = () => resolve(null);

@@ -265,7 +265,7 @@
         <div><h1>${greet}</h1><p class="muted">${esc(cap(U.fmtLongDate(t)))}</p></div>
       </div>
       ${backupBanner()}
-      <div class="stats">
+      ${CRM.network.summary()}<div class="stats">
         ${stat('Contatti', s.all('contacts').length, '#/contatti', 'users')}
         ${stat('Attività aperte', open.length, '#/attivita', 'check', 'tone-ok')}
         ${stat('Scadute', overdue.length, '#/attivita', 'alert', overdue.length ? 'warn' : '')}
@@ -328,6 +328,7 @@
         <div class="filters">
           <input type="search" data-filter="contacts.q" value="${esc(st.q)}" placeholder="Cerca per nome, azienda, email, tag…" aria-label="Cerca contatti">
           <div class="filter-selects">
+            ${CRM.network.filters(st,select)}
             ${select('contacts.group', st.group, [['', 'Nessun raggruppamento'], ...Object.entries(s.GROUP_BY).map(([k, v]) => [k, `Raggruppa: ${v.toLowerCase()}`])], 'Raggruppa')}
             ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
             ${select('contacts.sort', st.sort, CONTACT_SORT, 'Ordinamento')}
@@ -343,7 +344,7 @@
       const rows = s.all('contacts')
         .filter((c) => (skipCategory || !st.category || (st.category === '__none' ? !L().category[c.category] : c.category === st.category))
           && (!st.tag || c.tags.some((t) => t.toLowerCase() === st.tag.toLowerCase()))
-          && U.matches(st.q, s.contactName(c), c.company, c.role, c.email, c.phone, c.city, c.tags, c.notes))
+          && CRM.network.match(c,st))
         .map((c) => ({ c, last: s.lastInteractionDate(c.id), fu: s.followUpOf(c) }));
       const byName = (a, b) => s.contactName(a.c).localeCompare(s.contactName(b.c), 'it');
       const sorters = {
@@ -352,6 +353,7 @@
         followup: (a, b) => ((a.fu && a.fu.due) || '9999').localeCompare((b.fu && b.fu.due) || '9999') || byName(a, b),
         created: (a, b) => (b.c.createdAt || '').localeCompare(a.c.createdAt || ''),
       };
+      if(skipCategory) return rows;
       return rows.sort(sorters[st.sort] || byName);
     },
     groups(rows) {
@@ -389,7 +391,7 @@
             <div class="tr ${on ? 'selected' : ''}" data-row="${c.id}">
               <span class="cell-check"><input type="checkbox" data-select="${c.id}" ${on ? 'checked' : ''} aria-label="Seleziona ${esc(name)}"></span>
               <span class="cell-name">${avatar(name)}
-                <span><a class="row-link" href="#/contatti/${c.id}"><strong>${esc(name)}</strong></a>
+                <span><a class="row-link" data-preview="${esc(c.id)}" href="#/contatti/${c.id}"><strong>${esc(name)}</strong></a>
                 <small class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</small></span>
               </span>
               <span class="cell-tags">${categoryBadge(c.category)}${tagList(c.tags)}</span>
@@ -415,18 +417,21 @@
           `<button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
            <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa CSV o vCard</button>`);
       }
-      const rows = this.rows();
-      const groups = this.groups(rows);
+      const filtered = this.rows();
+      const size=50, total=filtered.length;
+      st.page=Math.min(st.page||0,Math.max(0,Math.ceil(total/size)-1));
+      const rows=filtered.slice(st.page*size,(st.page+1)*size);
+      const groups=this.groups(rows);
       // La selezione vale solo per i contatti visibili: niente eliminazioni "nascoste" dai filtri.
       this.visibleIds = rows.map((r) => r.c.id);
       this.groupIds = groups.map((g) => g.rows.map((r) => r.c.id));
       const visible = new Set(this.visibleIds);
       for (const id of [...st.selected]) if (!visible.has(id)) st.selected.delete(id);
-      const dups = s.findDuplicates();
+      const dups = CRM.network.duplicates();
       const dupBanner = dups.length ? `<div class="banner banner-info">
           ${icon('users')}
           <p><strong>${dups.length === 1 ? 'Un possibile duplicato' : `${dups.length} gruppi di possibili duplicati`}</strong>
-            <span class="hide-sm">tra i contatti: stessa email, stesso telefono o stesso nome.</span></p>
+            <span class="hide-sm">tra i contatti: stessa email, telefono, nome o profilo LinkedIn.</span></p>
           <button type="button" class="btn small" data-action="review-duplicates">Rivedi e unisci</button>
         </div>` : '';
       const grouped = !!st.group;
@@ -452,7 +457,7 @@
           ${closed ? '' : g.rows.map((r) => this.rowHtml(r)).join('')}`;
       }).join('');
       const shown = grouped ? `${groups.length} ${groups.length === 1 ? 'gruppo' : 'gruppi'} · ` : '';
-      return `${head}<div class="table contacts-table ${grouped ? 'is-grouped' : ''}">
+      return `${head}${CRM.network.pager(st.page,total,size)}<div class="table contacts-table ${grouped ? 'is-grouped' : ''}">
           <div class="tr th">
             <span class="cell-check"><input type="checkbox" data-select-all aria-label="Seleziona tutti i contatti visibili"
               ${nSel && nSel === rows.length ? 'checked' : ''} ${nSel && nSel < rows.length ? 'data-indeterminate' : ''}></span>
@@ -460,7 +465,7 @@
           </div>
           ${body}
         </div>
-        <p class="muted small list-foot">${shown}${rows.length} di ${all.length} contatti · seleziona più righe per modificarle o eliminarle insieme</p>`;
+        <p class="muted small list-foot">${shown}${rows.length} visibili su ${total} risultati · gruppi e selezione limitati alla pagina · seleziona più righe per modificarle o eliminarle insieme</p>`;
     },
     bulkBar() {
       const n = state.contacts.selected.size;
@@ -793,6 +798,7 @@
         <div class="ph-top">
           <div>
             <h1>${esc(p.name)}</h1>
+            ${p.stage?`<p><a href="#/opportunita">Opportunità</a> · ${esc(p.stage)} · ${esc(p.service||'')} · ${esc(p.amount||0)} €</p><p>${esc(p.nextAction||'')} ${p.referrer?' · Segnalatore '+esc(p.referrer):''}</p>`:''}
             <div class="meta">
               ${priorityTag(p.priority)}
               ${p.startDate ? `<span class="muted small">Dal ${esc(U.fmtDate(p.startDate))}</span>` : ''}

@@ -82,6 +82,7 @@
       { name: 'email', label: 'Email', type: 'email' },
       { name: 'phone', label: 'Telefono', type: 'tel' },
       { name: 'city', label: 'Città' },
+      ...CRM.network.fields(),
       { name: 'category', label: 'Categoria', type: 'select', options: entries(s.LABELS.category, '— Nessuna —') },
       { name: 'tags', label: 'Tag', type: 'tags', placeholder: 'es. bandi, legale', hint: 'Separati da virgola', list: s.allTags() },
       { name: 'birthday', label: 'Compleanno', type: 'date' },
@@ -161,7 +162,8 @@
     const values = existing || { status: 'active', priority: 'medium', startDate: U.today(), ...defaults };
     const allTags = [...new Set(s.all('projects').flatMap((p) => p.tags))];
     const fields = [
-      { name: 'name', label: 'Nome del progetto', required: true, full: true },
+      ...CRM.network.dealFields(values),
+      { name: 'name', label: values.stage?'Nome opportunità':'Nome del progetto', required: true, full: true },
       { name: 'status', label: 'Stato', type: 'select', options: entries(s.LABELS.projectStatus) },
       { name: 'priority', label: 'Priorità', type: 'select', options: entries(s.LABELS.priority) },
       { name: 'startDate', label: 'Inizio', type: 'date' },
@@ -172,14 +174,20 @@
       { name: 'contactIds', label: 'Persone coinvolte', type: 'contacts', full: true, options: contactOptions().slice(1) },
     ];
     return UI.form({
-      title: existing ? 'Modifica progetto' : 'Nuovo progetto',
+      title: values.stage?(existing?'Modifica opportunità':'Nuova opportunità'):(existing ? 'Modifica progetto' : 'Nuovo progetto'),
       fields,
       values,
-      submitLabel: existing ? 'Salva' : 'Crea progetto',
+      submitLabel: existing ? 'Salva' : values.stage?'Crea opportunità':'Crea progetto',
       onSubmit(v) {
+        if(v.stage){
+          if(v.amount<0||v.probability<0||v.probability>100){UI.toast('Verifica importo e probabilità (0–100%)','warn');return false}
+          if(v.stage==='Incarico')v.probability=100;
+          if(v.stage==='Persa'){v.probability=0;v.status='archived'}
+          else if(existing?.stage==='Persa'&&v.status==='archived')v.status='active';
+        }
         const item = s.save('projects', { ...v, id: existing ? existing.id : undefined });
-        UI.toast(existing ? 'Progetto aggiornato' : 'Progetto creato');
-        if (!existing) location.hash = `#/progetti/${item.id}`;
+        UI.toast(v.stage?'Opportunità salvata':existing ? 'Progetto aggiornato' : 'Progetto creato');
+        if (!existing && !v.stage) location.hash = `#/progetti/${item.id}`;
       },
       onDelete: existing ? () => deleteProject(existing.id) : null,
     });

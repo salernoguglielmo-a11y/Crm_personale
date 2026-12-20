@@ -109,7 +109,9 @@
       }
     }
 
+    let lastDates;
     function persist() {
+      lastDates=null;
       if (storage) storage.setItem(STORAGE_KEY, JSON.stringify(db));
       listeners.forEach((fn) => fn());
     }
@@ -351,6 +353,8 @@
       const add = (key, c) => { if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push(c); };
       for (const c of db.contacts) {
         if (c.email) add('e:' + c.email.trim().toLowerCase(), c);
+        const profile=U.norm(c.linkedin).match(/^(?:https?:\/\/)?(?:[a-z]+\.)?linkedin\.com\/in\/([^/?#]+)/);
+        if(profile)add('li:'+profile[1],c);
         const ph = phoneKey(c.phone);
         if (ph) add('p:' + ph, c);
         if (c.firstName && c.lastName) add('n:' + U.norm(c.firstName + ' ' + c.lastName), c);
@@ -386,7 +390,7 @@
     }
 
     const MERGE_FIELDS = ['firstName', 'lastName', 'company', 'role', 'email', 'phone', 'city', 'category',
-      'website', 'linkedin', 'birthday', 'cadenceDays'];
+      'website', 'linkedin', 'birthday', 'cadenceDays','sector','level','network'];
 
     /** Unisce più contatti in uno: completa i campi vuoti, unisce tag e note e sposta su di esso
      *  attività, interazioni e progetti degli altri, che vengono poi eliminati. */
@@ -458,9 +462,11 @@
     }
 
     function lastInteractionDate(contactId) {
-      let last = '';
-      for (const i of db.interactions) if (i.contactId === contactId && i.date > last) last = i.date;
-      return last || null;
+      if(!lastDates){
+        lastDates=new Map();
+        for(const i of db.interactions)if(i.date>(lastDates.get(i.contactId)||''))lastDates.set(i.contactId,i.date);
+      }
+      return lastDates.get(contactId)||null;
     }
 
     /** Quando ricontattare: la data esplicita o, se impostata, la cadenza dall'ultimo contatto. */
