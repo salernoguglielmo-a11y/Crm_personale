@@ -224,7 +224,7 @@
       store.save('tasks', { id: t.id, status: done ? 'done' : 'todo' });
       if (done) UI.toast('Attività completata');
     },
-    'new-project': (el) => F.project(null, el.dataset.area ? { area: el.dataset.area, line: el.dataset.line } : {}),
+    'new-project': (el) => F.project(null, el.dataset.area ? { place: el.dataset.area } : {}),
     'edit-project': (el) => F.project(el.dataset.id),
     'log-interaction': (el) => {
       const { contactId, projectId } = ctx(el);
@@ -436,7 +436,7 @@
       due: form.elements.due.value || '',
       status: 'todo',
       priority: 'medium',
-      area: form.dataset.project ? '' : state.scope.area,
+      area: form.dataset.project || !state.scope.area ? '' : root.CRMAreas.areasIn(state.scope.area)[0],
       projectId: form.dataset.project || '',
       contactId: form.dataset.contact || '',
       notes: '',

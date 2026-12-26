@@ -7,7 +7,14 @@
   const CRM = (root.CRM = root.CRM || {});
   const S = () => CRM.store;
   const A = root.CRMAreas;
-  const scope = () => CRM.viewState.scope;
+  /* Ambito proposto per ciò che si crea: nel raggruppamento SIAVS e Studio è la SIAVS. */
+  const homeArea = () => (CRM.viewState.scope.area ? A.areasIn(CRM.viewState.scope.area)[0] : '');
+  /** Posto già scelto con la barra in alto, se non lascia dubbi. */
+  function homePlace() {
+    const { area, line } = CRM.viewState.scope;
+    const places = !area ? [] : line ? A.CLUSTERS[area].groups[line].places : Object.keys(A.CLUSTERS[area].groups).length ? [] : [area];
+    return places.length === 1 ? places[0] : '';
+  }
   const areaOptions = () => Object.entries(A.AREAS).map(([k, a]) => [k, a.label]);
 
   function entries(map, emptyLabel) {
@@ -99,7 +106,7 @@
     return UI.form({
       title: existing ? 'Modifica contatto' : 'Nuovo contatto',
       fields,
-      values: existing ? { ...existing, areas: s.contactAreas(existing) } : { areas: scope().area ? [scope().area] : [], ...defaults },
+      values: existing ? { ...existing, areas: s.contactAreas(existing) } : { areas: homeArea() ? [homeArea()] : [], ...defaults },
       submitLabel: existing ? 'Salva' : 'Crea contatto',
       onSubmit(values) {
         if (!values.firstName && !values.lastName && !values.company) {
@@ -135,7 +142,7 @@
   function task(id, defaults = {}) {
     const s = S();
     const existing = id ? s.get('tasks', id) : null;
-    const values = existing || { status: 'todo', priority: 'medium', area: defaults.projectId ? '' : scope().area, ...defaults };
+    const values = existing || { status: 'todo', priority: 'medium', area: defaults.projectId ? '' : homeArea(), ...defaults };
     const fields = [
       { name: 'title', label: 'Titolo', required: true, full: true, placeholder: 'Cosa c\'è da fare?' },
       { name: 'status', label: 'Stato', type: 'select', options: entries(s.LABELS.taskStatus) },
@@ -165,12 +172,12 @@
   function project(id, defaults = {}) {
     const s = S();
     const existing = id ? s.get('projects', id) : null;
-    const base = existing || { status: 'active', priority: 'medium', startDate: U.today(), ...scope(), ...defaults };
+    const base = existing || { status: 'active', priority: 'medium', startDate: U.today(), place: homePlace(), ...defaults };
     const deal = !!base.stage && (!existing || A.isDeal(existing));
     // Un nuovo elemento eredita l'ambito in cui ti trovi, se la linea è già scelta o non serve.
     const options = A.placeOptions({ dealsOnly: deal });
     const keys = options.flatMap((o) => (Array.isArray(o) ? [o[0]] : o.options.map((x) => x[0])));
-    const key = A.toKey(existing ? A.placeOf(existing) : { area: base.area, line: base.line });
+    const key = existing ? A.toKey(A.placeOf(existing)) : base.place;
     if (existing && key && !keys.includes(key)) options.unshift([key, `${A.AREAS[A.fromKey(key).area].label} – linea da scegliere`]);
     const values = { ...base, place: existing || keys.includes(key) ? key : '' };
     const allTags = [...new Set(s.all('projects').flatMap((p) => p.tags))];

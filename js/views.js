@@ -16,9 +16,9 @@
   let savedPrefs = {};
   try { savedPrefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { savedPrefs = {}; }
 
-  const validArea = A.AREAS[savedPrefs.area] ? savedPrefs.area : '';
+  const validArea = A.CLUSTERS[savedPrefs.area] ? savedPrefs.area : '';
   const state = (CRM.viewState = {
-    scope: { area: validArea, line: validArea && A.AREAS[validArea].lines[savedPrefs.line] ? savedPrefs.line : '' },
+    scope: { area: validArea, line: validArea && A.CLUSTERS[validArea].groups[savedPrefs.line] ? savedPrefs.line : '' },
     contacts: {
       q: '', category: '', tag: '', selected: new Set(), collapsed: new Set(),
       sort: ['name', 'recent', 'followup', 'created'].includes(savedPrefs.contactSort) ? savedPrefs.contactSort : 'name',
@@ -77,11 +77,11 @@
     if (page === 'data') return '';
     const tab = (k, label, title) => `<button type="button" class="scope-tab ${k ? `area-${k}` : ''} ${area === k ? 'on' : ''}" data-action="set-area" data-area="${k}"
         aria-pressed="${area === k}" title="${esc(title)}">${k ? '<span class="scope-dot"></span>' : ''}${esc(label)}</button>`;
-    const lines = area ? Object.entries(A.AREAS[area].lines) : [];
+    const lines = area ? Object.entries(A.CLUSTERS[area].groups) : [];
     const showLines = lines.length && !id && ['dashboard', 'projects', 'tasks', 'deals'].includes(page);
     const sub = (k, label) => `<button type="button" class="${line === k ? 'on' : ''}" data-action="set-line" data-line="${k}" aria-pressed="${line === k}">${esc(label)}</button>`;
-    return `<div class="scope-tabs" role="group" aria-label="Ambito">${tab('', 'Tutto', 'Tutti gli ambiti')}${Object.entries(A.AREAS).map(([k, a]) => tab(k, a.label, a.full)).join('')}</div>
-      ${showLines ? `<div class="scope-lines" role="group" aria-label="Linea">${sub('', 'Tutte le linee')}${lines.map(([k, l]) => sub(k, l)).join('')}</div>` : ''}`;
+    return `<div class="scope-tabs" role="group" aria-label="Ambito">${tab('', 'Tutto', 'Tutti gli ambiti')}${Object.entries(A.CLUSTERS).map(([k, a]) => tab(k, a.label, a.full)).join('')}</div>
+      ${showLines ? `<div class="scope-lines" role="group" aria-label="Linea">${sub('', 'Tutte le linee')}${lines.map(([k, g]) => sub(k, g.label)).join('')}</div>` : ''}`;
   }
 
   function projectChip(id) {
@@ -137,7 +137,7 @@
             ${!done && t.status !== 'todo' ? badge('task', t.status) : ''}
             ${!done && t.priority === 'high' ? priorityTag('high') : ''}
             ${dueChip(t.due, done)}
-            ${showProject && !state.scope.area ? areaPill(S().taskPlace(t)) : ''}
+            ${showProject && (!state.scope.area || state.scope.area === 'impresa') ? areaPill(S().taskPlace(t)) : ''}
             ${showProject && t.projectId ? projectChip(t.projectId) : ''}
             ${showContact && t.contactId ? contactChip(t.contactId) : ''}
           </div>
@@ -269,7 +269,7 @@
   /** Riquadro di un ambito in Home: quante cose sono in piedi, divise per linea. */
   function areaCard(k) {
     const s = S();
-    const a = A.AREAS[k];
+    const a = A.CLUSTERS[k];
     const projects = activeProjects().filter((p) => s.inArea('projects', p, k));
     const tasks = s.tasksFor({ open: true }).filter((t) => s.inArea('tasks', t, k));
     const late = tasks.filter((t) => t.due && t.due < U.today()).length;
@@ -277,11 +277,13 @@
     const people = k === 'ets' ? s.all('contacts').filter((c) => s.inArea('contacts', c, 'ets')).map((c) => A.etsRolesOf(c)) : [];
     const row = (label, value, line = '', href = '#/progetti') => `<a class="ac-row" href="${href}" data-action="open-area" data-area="${k}" data-line="${line}" data-href="${href}">
         <span>${esc(label)}</span><strong>${value}</strong></a>`;
-    const lines = Object.entries(a.lines);
+    // Una riga per voce; la consulenza si divide tra SIAVS e Studio.
+    const lines = Object.entries(a.groups).flatMap(([g, { label, places }]) => places.map((pl) => [g, pl,
+      places.length > 1 ? `${label} · ${A.AREAS[A.fromKey(pl).area].label}` : label]));
     return `<section class="card area-card area-${k}">
         <button type="button" class="ac-head" data-action="set-area" data-area="${k}"><h2>${esc(a.label)}</h2><span class="muted small">${esc(a.full)}</span></button>
         <div class="ac-rows">
-          ${lines.length ? lines.map(([l, label]) => row(label, projects.filter((p) => A.placeOf(p).line === l).length, l)).join('') : row('Progetti', projects.length)}
+          ${lines.length ? lines.map(([g, pl, label]) => row(label, projects.filter((p) => A.toKey(A.placeOf(p)) === pl).length, g)).join('') : row('Progetti', projects.length)}
           ${deals ? row(deals.n ? `Opportunità · ${deals.value}` : 'Opportunità', deals.n, '', '#/opportunita') : ''}
           ${k === 'ets' ? row('Donor', people.filter((r) => r.includes('donor')).length, '', '#/contatti') + row('Enti partner', people.filter((r) => r.includes('enti')).length, '', '#/contatti') : ''}
         </div>
@@ -307,19 +309,19 @@
     const orphans = area ? 0 : s.all('projects').filter((p) => !A.placeOf(p).area && ['active', 'paused', 'idea'].includes(p.status)).length;
     const h = new Date().getHours();
     const greet = h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
-    const ar = A.AREAS[area];
+    const ar = A.CLUSTERS[area];
 
     const projectsHtml = shown.length ? `<ul class="step-list">${shown.map((p) => `<li><a href="#/progetti/${p.id}">
-          <span class="step-name"><strong>${esc(p.name)}</strong>${area ? '' : areaPill(A.placeOf(p))}</span>${stepHtml(p)}
+          <span class="step-name"><strong>${esc(p.name)}</strong>${['ets', 'personale'].includes(area) ? '' : areaPill(A.placeOf(p))}</span>${stepHtml(p)}
         </a></li>`).join('')}</ul>` : `<p class="empty-line">${area ? 'Nessun progetto attivo qui.' : 'Nessun progetto a priorità alta.'} <button type="button" class="link" data-action="new-project">Creane uno</button></p>`;
 
     return `
       <div class="page-head">
-        <div><h1>${ar ? esc(ar.label) : greet}</h1><p class="muted">${ar ? `${esc(ar.full)}${line ? ` · ${esc(ar.lines[line])}` : ''}` : esc(cap(U.fmtLongDate(t)))}</p></div>
+        <div><h1>${ar ? esc(ar.label) : greet}</h1><p class="muted">${ar ? `${esc(ar.full)}${line ? ` · ${esc(ar.groups[line].label)}` : ''}` : esc(cap(U.fmtLongDate(t)))}</p></div>
       </div>
       ${backupBanner()}
       ${orphans ? `<div class="banner banner-info">${icon('folder')}<p><strong>${plural(orphans, 'progetto senza ambito', 'progetti senza ambito')}.</strong> Finché non lo indichi compaiono solo in "Tutto".</p><a class="btn small" href="#/progetti">Assegna</a></div>` : ''}
-      ${area ? '' : `<div class="area-cards">${Object.keys(A.AREAS).map(areaCard).join('')}</div>`}
+      ${area ? '' : `<div class="area-cards">${Object.keys(A.CLUSTERS).map(areaCard).join('')}</div>`}
       <div class="dash-grid">
         <div class="dash-col">
         <section class="card">
@@ -390,7 +392,7 @@
       const nFilters = FILTER_KEYS.filter((k) => st[k]).length;
       return `
         <div class="page-head">
-          <div><h1>Contatti</h1><p class="muted">${state.scope.area ? `${plural(inArea, 'contatto', 'contatti')} · ${esc(A.AREAS[state.scope.area].full)}` : `${plural(own, 'contatto', 'contatti')}${linked ? ` · altri ${linked} solo da LinkedIn` : ''}`}</p></div>
+          <div><h1>Contatti</h1><p class="muted">${state.scope.area ? `${plural(inArea, 'contatto', 'contatti')} · ${esc(A.CLUSTERS[state.scope.area].label)}` : `${plural(own, 'contatto', 'contatti')}${linked ? ` · altri ${linked} solo da LinkedIn` : ''}`}</p></div>
           <div class="actions">
             <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa</button>
             <button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
@@ -436,6 +438,7 @@
       const linked = S().isLinkedInOnly(c);
       if (st.category === LINKEDIN) return linked;
       if (!st.category) return !linked || !!st.q || FILTER_KEYS.some((k) => st[k]);
+      if (st.category.startsWith('area:')) return S().contactAreas(c).includes(st.category.slice(5));
       if (st.category.startsWith('ets:')) return A.etsRolesOf(c).includes(st.category.slice(4));
       if (st.category === '__none') return !linked && !L().category[c.category];
       return c.category === st.category;
@@ -457,7 +460,9 @@
       const counts = {};
       const add = (k) => { counts[k] = (counts[k] || 0) + 1; };
       const ets = state.scope.area === 'ets';
+      const parts = state.scope.area && A.areasIn(state.scope.area).length > 1 ? A.areasIn(state.scope.area) : [];
       for (const { c } of base) {
+        S().contactAreas(c).forEach((a) => add(`area:${a}`));
         if (S().isLinkedInOnly(c)) add(LINKEDIN);
         else if (ets) A.etsRolesOf(c).forEach((k) => add(`ets:${k}`));
         else add(L().category[c.category] ? c.category : '__none');
@@ -467,6 +472,7 @@
           data-action="filter-category" data-value="${value}" aria-pressed="${st.category === value}">${esc(label)} <span class="n">${n}</span></button>`;
       return `<div class="seg-chips" role="group" aria-label="Filtra per categoria">
           ${chip('', 'Tutti', all)}
+          ${parts.map((a) => chip(`area:${a}`, A.AREAS[a].label, counts[`area:${a}`] || 0)).join('')}
           ${ets ? Object.entries(A.ETS_ROLES).map(([k, [label]]) => chip(`ets:${k}`, label, counts[`ets:${k}`] || 0)).join('') : ''}
           ${Object.entries(L().category).filter(([k]) => counts[k] || st.category === k).map(([k, v]) => chip(k, v, counts[k] || 0, `cat-${k}`)).join('')}
           ${counts.__none || st.category === '__none' ? chip('__none', 'Senza categoria', counts.__none || 0) : ''}
@@ -868,28 +874,41 @@
     /** Una sezione per ambito, divisa per linea. Con showEmpty le linee vuote restano visibili, pronte da riempire. */
     sections(list, area, line, showEmpty) {
       const grid = (items) => `<div class="project-grid">${items.map((p) => this.card(p)).join('')}</div>`;
+      const count = (n) => `<span class="count">${n}</span>`;
       const block = (k) => {
-        const a = A.AREAS[k];
-        const mine = list.filter((p) => A.placeOf(p).area === k);
-        const of = (l) => mine.filter((p) => A.placeOf(p).line === l);
-        const lines = Object.entries(a.lines).filter(([l]) => !line || l === line);
-        const add = (l) => `<button type="button" class="btn small ghost" data-action="new-project" data-area="${k}" data-line="${l}">${icon('plus')} Progetto</button>`;
-        const sub = (l, label) => {
-          const items = of(l);
-          if (!items.length && !showEmpty) return '';
-          return `<div class="line-block"><header><h3>${esc(label)} <span class="count">${items.length}</span></h3>${add(l)}</header>
-            ${items.length ? grid(items) : '<p class="empty-line">Nessun progetto in questa linea.</p>'}</div>`;
-        };
+        const a = A.CLUSTERS[k];
+        const mine = list.filter((p) => a.areas.includes(A.placeOf(p).area));
         if (!mine.length && !showEmpty) return '';
+        const at = (pl) => mine.filter((p) => A.toKey(A.placeOf(p)) === pl);
+        const add = (pl) => `<button type="button" class="btn small ghost" data-action="new-project" data-area="${pl}">${icon('plus')} Progetto</button>`;
+        const none = '<p class="empty-line">Nessun progetto.</p>';
+        const noneAt = (pl) => {
+          const n = S().all('projects').filter((p) => A.isDeal(p) && p.stage !== 'Persa' && !['archived', 'done'].includes(p.status) && A.toKey(A.placeOf(p)) === pl).length;
+          return n ? `<p class="empty-line">Nessun progetto avviato. <a href="#/opportunita">${plural(n, 'trattativa aperta', 'trattative aperte')}</a></p>` : none;
+        };
+        const groups = Object.entries(a.groups).filter(([g]) => !line || g === line);
+        const group = ({ label, places }) => {
+          const n = places.reduce((v, pl) => v + at(pl).length, 0);
+          if (!n && !showEmpty) return '';
+          if (places.length === 1) {
+            return `<div class="line-block"><header><h3>${esc(label)} ${count(n)}</h3>${add(places[0])}</header>${n ? grid(at(places[0])) : noneAt(places[0])}</div>`;
+          }
+          // Un'unica area di lavoro divisa per ente, a seconda del cliente.
+          return `<div class="line-block"><header><h3>${esc(label)} ${count(n)}</h3></header>${places.map((pl) => {
+            const items = at(pl);
+            return items.length || showEmpty ? `<div class="part area-${A.fromKey(pl).area}"><header>${areaPill(A.fromKey(pl))}${count(items.length)}${add(pl)}</header>${items.length ? grid(items) : noneAt(pl)}</div>` : '';
+          }).join('')}</div>`;
+        };
+        const loose = line ? [] : mine.filter((p) => groups.length && !groups.some(([, g]) => g.places.includes(A.toKey(A.placeOf(p)))));
         return `<section class="area-block area-${k}">
-            ${area && lines.length ? '' : `<header class="area-head"><h2>${esc(a.label)}</h2><span class="muted small">${esc(a.full)}</span>${lines.length ? '' : add('')}</header>`}
-            ${lines.length ? lines.map(([l, label]) => sub(l, label)).join('') + (of('').length && !line ? sub('', 'Linea da scegliere') : '')
-              : mine.length ? grid(mine) : '<p class="empty-line">Nessun progetto.</p>'}
+            ${area && groups.length ? '' : `<header class="area-head"><h2>${esc(a.label)}</h2><span class="muted small">${esc(a.full)}</span>${groups.length ? '' : add(k)}</header>`}
+            ${groups.length ? groups.map(([, g]) => group(g)).join('') : mine.length ? grid(mine) : none}
+            ${loose.length ? `<div class="line-block"><header><h3>Linea da scegliere ${count(loose.length)}</h3></header>${grid(loose)}</div>` : ''}
           </section>`;
       };
       const orphans = area ? [] : list.filter((p) => !A.placeOf(p).area);
       const html = (orphans.length ? `<section class="area-block"><header class="area-head"><h2>Senza ambito</h2><span class="muted small">Apri il progetto e scegli dove rientra</span></header>${grid(orphans)}</section>` : '')
-        + Object.keys(A.AREAS).filter((k) => !area || k === area).map(block).join('');
+        + Object.keys(A.CLUSTERS).filter((k) => !area || k === area).map(block).join('');
       return html || empty('folder', 'Nessun progetto', 'Prova a cambiare i filtri.');
     },
     card(p) {

@@ -19,6 +19,23 @@
     personale: { label: 'Personale', full: 'Rete e candidature personali', deals: false, lines: {} },
   };
 
+  /* Come gli ambiti si presentano nella barra in alto. La consulenza è un'unica area di lavoro, divisa al suo
+   * interno tra SIAVS e Studio a seconda di chi segue il cliente; l'ente resta sempre indicato sul progetto. */
+  const CLUSTERS = {
+    impresa: {
+      label: 'SIAVS e Studio', full: 'Volontariato di competenze e consulenza', deals: true, areas: ['siavs', 'studio'],
+      groups: {
+        volontariato: { label: 'Volontariato di competenze', places: ['siavs/volontariato'] },
+        consulenza: { label: 'Consulenza', places: ['siavs/consulenza', 'studio'] },
+      },
+    },
+    ets: {
+      label: 'ETS', full: AREAS.ets.full, deals: false, areas: ['ets'],
+      groups: Object.fromEntries(Object.entries(AREAS.ets.lines).map(([k, label]) => [k, { label, places: [`ets/${k}`] }])),
+    },
+    personale: { label: 'Personale', full: AREAS.personale.full, deals: false, areas: ['personale'], groups: {} },
+  };
+
   /* Finché l'ambito non è indicato, si ricava dai tag già in uso. */
   const PROJECT_TAGS = {
     siavs: ['siavs', 'volontariato di competenze', "volontariato d'impresa", 'volontariato aziendale'],
@@ -82,19 +99,28 @@
     return AREAS[area] ? { area, line: AREAS[area].lines[line] ? line : '' } : { area: '', line: '' };
   }
 
+  /** Il posto { area, line } rientra nel raggruppamento (o nel singolo ambito) e nella voce scelti? */
+  function within(place, key, group = '') {
+    const c = CLUSTERS[key];
+    if (!c) return place.area === key && (!group || place.line === group);
+    return c.areas.includes(place.area) && (!group || !!c.groups[group] && c.groups[group].places.includes(toKey(place)));
+  }
+
+  const areasIn = (key) => (CLUSTERS[key] ? CLUSTERS[key].areas : [key]);
+
   /** Opzioni per il campo "Ambito": gli ambiti con più linee diventano un gruppo. */
   function placeOptions({ dealsOnly = false } = {}) {
     return Object.entries(AREAS).filter(([, a]) => !dealsOnly || a.deals).map(([k, a]) => {
       const lines = Object.entries(a.lines);
       return lines.length ? { group: `${a.label} · ${a.full}`, options: lines.map(([l, label]) => [`${k}/${l}`, `${a.label} – ${label}`]) }
-        : [k, `${a.label} – ${a.full}`];
+        : [k, k === 'studio' ? 'Studio – Consulenza' : `${a.label} – ${a.full}`];
     });
   }
 
   /** Un'opportunità è un progetto con una fase commerciale non ancora arrivata all'incarico. */
   const isDeal = (p) => !!p.stage && p.stage !== 'Incarico';
 
-  const API = { AREAS, ETS_ROLES, placeOf, areasOf, etsRolesOf, toKey, fromKey, placeOptions, isDeal };
+  const API = { AREAS, CLUSTERS, within, areasIn, ETS_ROLES, placeOf, areasOf, etsRolesOf, toKey, fromKey, placeOptions, isDeal };
   if (typeof module === 'object' && module.exports) module.exports = API;
   else root.CRMAreas = API;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -476,14 +476,15 @@
     /** L'elemento rientra nell'ambito (e nella linea) scelti? Senza ambito rientra tutto. */
     function inArea(coll, x, area, line = '') {
       if (!area) return true;
-      const ok = (pl) => pl.area === area && (!line || pl.line === line);
+      const ok = (pl) => A.within(pl, area, line);
+      const mine = (c) => contactAreas(c).some((a) => A.areasIn(area).includes(a));
       if (coll === 'projects') return ok(A.placeOf(x));
       if (coll === 'tasks') return ok(taskPlace(x));
-      if (coll === 'contacts') return contactAreas(x).includes(area);
+      if (coll === 'contacts') return mine(x);
       const pl = areaIdx().places.get(x.projectId);
       if (pl) return ok(pl);
       const c = x.contactId && get('contacts', x.contactId);
-      return !!c && contactAreas(c).includes(area);
+      return !!c && mine(c);
     }
 
     /** Collegamento importato da LinkedIn e mai usato: nessuna categoria, altro tag, scambio o progetto. */

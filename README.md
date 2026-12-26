@@ -27,15 +27,14 @@ Altre comodità: ricerca globale (tasto <kbd>/</kbd>), menu "Nuovo" (tasto <kbd>
 dalle schede di progetti e contatti, "Elimina completate" nelle attività, <kbd>Ctrl</kbd>+<kbd>Invio</kbd> per salvare,
 <kbd>Esc</kbd> per chiudere o deselezionare, tema chiaro/scuro automatico.
 
-## Ambiti: SIAVS, ETS, Studio, Personale
+## Ambiti: SIAVS e Studio, ETS, Personale
 
-La barra in alto sceglie l'ambito e filtra tutte le pagine. SIAVS ed ETS sono enti distinti e hanno linee proprie:
+La barra in alto filtra tutte le pagine. La consulenza è un'unica area di lavoro, divisa al suo interno tra SIAVS e Studio a seconda del cliente; l'ETS è un ente distinto e resta separato:
 
-| Ambito | Linee | Opportunità commerciali |
+| Barra | Voci | Opportunità commerciali |
 | --- | --- | --- |
-| **SIAVS** (S.r.l.) | Volontariato di competenze · Consulenza | sì |
+| **SIAVS e Studio** | Volontariato di competenze (SIAVS) · Consulenza (SIAVS / Studio) | sì |
 | **ETS** (APS) | Progetti pro bono · Formazione · Bandi e vita associativa | no |
-| **Studio** | | sì |
 | **Personale** | | no |
 
 - Un **progetto** sta in un solo ambito. Finché non è indicato si ricava dai tag (es. "SIAVS", "APS ETS", "Pro bono").

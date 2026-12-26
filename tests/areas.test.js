@@ -60,3 +60,16 @@ test('unendo due schede si conservano gli ambiti di entrambe', () => {
   const b = s.save('contacts', { firstName: 'A', lastName: 'B', tags: [], areas: ['siavs'] });
   assert.deepEqual(s.contactAreas(s.mergeContacts(a.id, [b.id])), ['siavs', 'ets']);
 });
+
+test('la consulenza riunisce SIAVS e Studio, il volontariato resta della SIAVS, l\'ETS è a parte', () => {
+  const s = createStore(memory());
+  const mk = (area, line) => s.save('projects', { name: area + line, area, line });
+  const sc = mk('siavs', 'consulenza'); const st = mk('studio', ''); const vo = mk('siavs', 'volontariato'); const et = mk('ets', 'probono');
+  const names = (g) => [sc, st, vo, et].filter((p) => s.inArea('projects', p, 'impresa', g)).map((p) => p.name);
+  assert.deepEqual(names('consulenza'), [sc.name, st.name]);
+  assert.deepEqual(names('volontariato'), [vo.name]);
+  assert.deepEqual(names(''), [sc.name, st.name, vo.name]);
+  assert.ok(s.inArea('projects', et, 'ets', 'probono'));
+  const c = s.save('contacts', { firstName: 'C', tags: [], areas: ['studio'] });
+  assert.ok(s.inArea('contacts', c, 'impresa') && !s.inArea('contacts', c, 'ets'));
+});

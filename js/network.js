@@ -66,13 +66,13 @@ function dealFields(p){return [{name:'stage',type:'select',label:'Fase',options:
 function dealCard(p){
  const people=p.contactIds.map(id=>S().get('contacts',id)).filter(Boolean);
  return `<article class="deal"><a href="#/progetti/${E(p.id)}"><strong>${E(p.name)}</strong></a>${C.views.areaPill(A.placeOf(p),{withLine:true})}
- <p class="deal-value">${money(p.amount)}${p.probability===''||p.probability==null?'':` · ${E(p.probability)}%`}</p>
+ <p class="deal-value">${p.amount?money(p.amount):'<span class="muted">Valore da stimare</span>'}${p.probability===''||p.probability==null?'':` · ${E(p.probability)}%`}</p>
  ${p.nextAction?`<p class="deal-next">${E(p.nextAction)}</p>`:''}${people.length?`<div class="meta">${people.map(c=>`<a class="chip chip-project" href="#/contatti/${E(c.id)}" data-preview="${E(c.id)}">${E(S().contactName(c))}</a>`).join('')}</div>`:''}
  <button class="btn small" data-action="edit-project" data-id="${E(p.id)}">Aggiorna fase</button></article>`;
 }
 function pipeline(){
- const ar=A.AREAS[scope().area];
- if(ar&&!ar.deals)return `<div class="page-head"><h1>Opportunità</h1></div><div class="empty"><h3>Qui non ci sono trattative</h3><p>Le opportunità riguardano SIAVS e Studio. Per ${E(ar.label)} si parte direttamente da un progetto.</p><div class="empty-actions"><a class="btn primary" href="#/progetti">Vai ai progetti</a></div></div>`;
+ const ar=A.CLUSTERS[scope().area];
+ if(ar&&!ar.deals)return `<div class="page-head"><h1>Opportunità</h1></div><div class="empty"><h3>Qui non ci sono trattative</h3><p>Le trattative stanno in SIAVS e Studio. Qui si parte direttamente da un progetto.</p><div class="empty-actions"><a class="btn primary" href="#/progetti">Vai ai progetti</a></div></div>`;
  const op=openDeals(),by=(a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999');
  const closed=stage=>deals().filter(p=>p.stage===stage).sort(by);
  const done=['Incarico','Persa'].map(stage=>[stage,closed(stage)]).filter(x=>x[1].length);
