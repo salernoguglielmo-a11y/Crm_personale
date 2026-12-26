@@ -10,12 +10,15 @@
   const L = () => CRM.store.LABELS;
   const esc = U.esc;
   const icon = UI.icon;
+  const A = root.CRMAreas;
 
   const PREFS_KEY = 'crm-personale:preferenze';
   let savedPrefs = {};
   try { savedPrefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) { savedPrefs = {}; }
 
+  const validArea = A.AREAS[savedPrefs.area] ? savedPrefs.area : '';
   const state = (CRM.viewState = {
+    scope: { area: validArea, line: validArea && A.AREAS[validArea].lines[savedPrefs.line] ? savedPrefs.line : '' },
     contacts: {
       q: '', category: '', tag: '', selected: new Set(), collapsed: new Set(),
       sort: ['name', 'recent', 'followup', 'created'].includes(savedPrefs.contactSort) ? savedPrefs.contactSort : 'name',
@@ -29,6 +32,7 @@
   CRM.savePrefs = function savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
+        area: state.scope.area, line: state.scope.line,
         taskView: state.tasks.view, contactSort: state.contacts.sort, contactGroup: state.contacts.group,
       }));
     } catch (e) { /* ignora */ }
@@ -49,6 +53,35 @@
   function contactChip(id) {
     const c = S().get('contacts', id);
     return c ? `<a class="chip" href="#/contatti/${c.id}">${avatar(S().contactName(c), 'xs')}${esc(S().contactName(c))}</a>` : '';
+  }
+
+  const inScope = (coll, x) => S().inArea(coll, x, state.scope.area, state.scope.line);
+
+  /** Etichetta colorata dell'ambito, con la linea se richiesta. */
+  function areaPill({ area, line } = {}, { withLine = false } = {}) {
+    const a = A.AREAS[area];
+    if (!a) return '';
+    return `<span class="area-pill area-${area}" title="${esc(a.full)}">${esc(a.label)}${withLine && a.lines[line] ? ` · ${esc(a.lines[line])}` : ''}</span>`;
+  }
+
+  /** Ambiti di un contatto; per l'ETS anche il ruolo (Donor, ente partner…). */
+  function contactPills(c) {
+    const roles = A.etsRolesOf(c).map((k) => ({ donor: 'Donor', candidati: 'candidato Donor', enti: 'ente partner', organi: 'organi' }[k]));
+    return S().contactAreas(c).map((area) => (area === 'ets' && roles.length
+      ? `<span class="area-pill area-ets" title="${esc(A.AREAS.ets.full)}">ETS · ${esc(roles.join(', '))}</span>` : areaPill({ area }))).join('');
+  }
+
+  /** Barra degli ambiti: la scelta vale per tutte le pagine. */
+  function scopeBar(page, id) {
+    const { area, line } = state.scope;
+    if (page === 'data') return '';
+    const tab = (k, label, title) => `<button type="button" class="scope-tab ${k ? `area-${k}` : ''} ${area === k ? 'on' : ''}" data-action="set-area" data-area="${k}"
+        aria-pressed="${area === k}" title="${esc(title)}">${k ? '<span class="scope-dot"></span>' : ''}${esc(label)}</button>`;
+    const lines = area ? Object.entries(A.AREAS[area].lines) : [];
+    const showLines = lines.length && !id && ['dashboard', 'projects', 'tasks', 'deals'].includes(page);
+    const sub = (k, label) => `<button type="button" class="${line === k ? 'on' : ''}" data-action="set-line" data-line="${k}" aria-pressed="${line === k}">${esc(label)}</button>`;
+    return `<div class="scope-tabs" role="group" aria-label="Ambito">${tab('', 'Tutto', 'Tutti gli ambiti')}${Object.entries(A.AREAS).map(([k, a]) => tab(k, a.label, a.full)).join('')}</div>
+      ${showLines ? `<div class="scope-lines" role="group" aria-label="Linea">${sub('', 'Tutte le linee')}${lines.map(([k, l]) => sub(k, l)).join('')}</div>` : ''}`;
   }
 
   function projectChip(id) {
@@ -104,6 +137,7 @@
             ${!done && t.status !== 'todo' ? badge('task', t.status) : ''}
             ${!done && t.priority === 'high' ? priorityTag('high') : ''}
             ${dueChip(t.due, done)}
+            ${showProject && !state.scope.area ? areaPill(S().taskPlace(t)) : ''}
             ${showProject && t.projectId ? projectChip(t.projectId) : ''}
             ${showContact && t.contactId ? contactChip(t.contactId) : ''}
           </div>
@@ -217,80 +251,97 @@
       </section>`;
   }
 
-  function stat(label, value, href, iconName, tone = '') {
-    return `<a class="stat ${tone}" href="${href}">
-        <span class="stat-icon">${icon(iconName)}</span>
-        <span class="stat-value">${value}</span>
-        <span class="stat-label">${esc(label)}</span>
-      </a>`;
+  /** Prossimo passo di un progetto: la prima attività aperta, prima quelle su cui tocca a me. */
+  function nextStep(projectId) {
+    const open = S().tasksFor({ projectId, open: true });
+    return open.find((t) => t.status !== 'waiting') || open[0] || null;
+  }
+
+  function stepHtml(p) {
+    const t = nextStep(p.id);
+    if (!t) return '<small class="step step-none">Nessun prossimo passo</small>';
+    return `<small class="step">${t.status === 'waiting' ? '<em>In attesa:</em> ' : ''}${esc(t.title)}${t.due ? ` ${dueChip(t.due)}` : ''}</small>`;
+  }
+
+  const activeProjects = () => S().all('projects').filter((p) => p.status === 'active' && !A.isDeal(p));
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+  /** Riquadro di un ambito in Home: quante cose sono in piedi, divise per linea. */
+  function areaCard(k) {
+    const s = S();
+    const a = A.AREAS[k];
+    const projects = activeProjects().filter((p) => s.inArea('projects', p, k));
+    const tasks = s.tasksFor({ open: true }).filter((t) => s.inArea('tasks', t, k));
+    const late = tasks.filter((t) => t.due && t.due < U.today()).length;
+    const deals = a.deals ? CRM.network.dealSummary(k) : null;
+    const people = k === 'ets' ? s.all('contacts').filter((c) => s.inArea('contacts', c, 'ets')).map((c) => A.etsRolesOf(c)) : [];
+    const row = (label, value, line = '', href = '#/progetti') => `<a class="ac-row" href="${href}" data-action="open-area" data-area="${k}" data-line="${line}" data-href="${href}">
+        <span>${esc(label)}</span><strong>${value}</strong></a>`;
+    const lines = Object.entries(a.lines);
+    return `<section class="card area-card area-${k}">
+        <button type="button" class="ac-head" data-action="set-area" data-area="${k}"><h2>${esc(a.label)}</h2><span class="muted small">${esc(a.full)}</span></button>
+        <div class="ac-rows">
+          ${lines.length ? lines.map(([l, label]) => row(label, projects.filter((p) => A.placeOf(p).line === l).length, l)).join('') : row('Progetti', projects.length)}
+          ${deals ? row(deals.n ? `Opportunità · ${deals.value}` : 'Opportunità', deals.n, '', '#/opportunita') : ''}
+          ${k === 'ets' ? row('Donor', people.filter((r) => r.includes('donor')).length, '', '#/contatti') + row('Enti partner', people.filter((r) => r.includes('enti')).length, '', '#/contatti') : ''}
+        </div>
+        <p class="ac-foot muted small">${plural(tasks.length, 'attività aperta', 'attività aperte')}${late ? ` · <span class="danger-text">${plural(late, 'scaduta', 'scadute')}</span>` : ''}</p>
+      </section>`;
   }
 
   function dashboard() {
     const s = S();
     if (s.isEmpty()) return welcome();
     const t = U.today();
-    const open = s.tasksFor({ open: true });
+    const { area, line } = state.scope;
+    const open = s.tasksFor({ open: true }).filter((x) => inScope('tasks', x));
     const overdue = open.filter((x) => x.due && x.due < t);
     const dueToday = open.filter((x) => x.due === t);
     const week = open.filter((x) => x.due && x.due > t && x.due <= U.addDays(t, 7));
-    const follow = s.followUps(t, 7);
-    const active = s.all('projects').filter((p) => p.status === 'active')
+    const follow = s.followUps(t, 7).filter((x) => s.inArea('contacts', x.contact, area));
+    const active = activeProjects().filter((p) => inScope('projects', p))
       .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1));
-    const recent = s.interactionsFor().slice(0, 5);
-    const bdays = s.upcomingBirthdays(t, 30);
+    const shown = area ? active : active.filter((p) => p.priority === 'high');
+    const recent = s.interactionsFor().filter((i) => inScope('interactions', i)).slice(0, 4);
+    const bdays = area ? [] : s.upcomingBirthdays(t, 30);
+    const orphans = area ? 0 : s.all('projects').filter((p) => !A.placeOf(p).area && ['active', 'paused', 'idea'].includes(p.status)).length;
     const h = new Date().getHours();
     const greet = h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
+    const ar = A.AREAS[area];
 
-    const followHtml = follow.length ? `<ul class="people">${follow.map(({ contact: c, due, reason }) => `
-        <li class="person">
-          <a href="#/contatti/${c.id}" class="person-link">${avatar(s.contactName(c))}
-            <span><strong>${esc(s.contactName(c))}</strong>
-            <small class="muted">${reason === 'cadence' ? `ogni ${Number(c.cadenceDays)} giorni` : 'follow-up programmato'}${c.company ? ' · ' + esc(c.company) : ''}</small></span>
-          </a>
-          ${dueChip(due)}
-          <button type="button" class="btn small" data-action="log-interaction" data-contact="${c.id}" title="Registra un contatto avvenuto">Registra</button>
-        </li>`).join('')}</ul>`
-      : '<p class="empty-line">Nessuno da ricontattare nei prossimi 7 giorni.</p>';
-
-    const projectsHtml = active.length ? `<ul class="mini-projects">${active.map((p) => {
-      const st = s.projectStats(p.id);
-      return `<li><a href="#/progetti/${p.id}">
-          <div class="mini-head"><strong>${esc(p.name)}</strong>${p.dueDate ? dueChip(p.dueDate) : ''}</div>
-          ${progress(st.progress, `${st.done}/${st.total}`)}
-        </a></li>`;
-    }).join('')}</ul>` : `<p class="empty-line">Nessun progetto attivo. <button type="button" class="link" data-action="new-project">Creane uno</button></p>`;
+    const projectsHtml = shown.length ? `<ul class="step-list">${shown.map((p) => `<li><a href="#/progetti/${p.id}">
+          <span class="step-name"><strong>${esc(p.name)}</strong>${area ? '' : areaPill(A.placeOf(p))}</span>${stepHtml(p)}
+        </a></li>`).join('')}</ul>` : `<p class="empty-line">${area ? 'Nessun progetto attivo qui.' : 'Nessun progetto a priorità alta.'} <button type="button" class="link" data-action="new-project">Creane uno</button></p>`;
 
     return `
       <div class="page-head">
-        <div><h1>${greet}</h1><p class="muted">${esc(cap(U.fmtLongDate(t)))}</p></div>
+        <div><h1>${ar ? esc(ar.label) : greet}</h1><p class="muted">${ar ? `${esc(ar.full)}${line ? ` · ${esc(ar.lines[line])}` : ''}` : esc(cap(U.fmtLongDate(t)))}</p></div>
       </div>
       ${backupBanner()}
-      ${CRM.network.summary()}<div class="stats">
-        ${stat('Contatti', s.all('contacts').length, '#/contatti', 'users')}
-        ${stat('Attività aperte', open.length, '#/attivita', 'check', 'tone-ok')}
-        ${stat('Scadute', overdue.length, '#/attivita', 'alert', overdue.length ? 'warn' : '')}
-        ${stat('Progetti attivi', active.length, '#/progetti', 'folder', 'tone-violet')}
-      </div>
+      ${orphans ? `<div class="banner banner-info">${icon('folder')}<p><strong>${plural(orphans, 'progetto senza ambito', 'progetti senza ambito')}.</strong> Finché non lo indichi compaiono solo in "Tutto".</p><a class="btn small" href="#/progetti">Assegna</a></div>` : ''}
+      ${area ? '' : `<div class="area-cards">${Object.keys(A.AREAS).map(areaCard).join('')}</div>`}
       <div class="dash-grid">
-        <section class="card span-2">
-          ${cardHead('Oggi', `<button type="button" class="btn small" data-action="new-task" data-due="${t}">${icon('plus')} Attività</button>`)}
-          ${overdue.length || dueToday.length ? `
-            ${overdue.length ? `<h3 class="sub danger-text">Scadute</h3>${taskList(overdue)}` : ''}
-            ${dueToday.length ? `<h3 class="sub">In scadenza oggi</h3>${taskList(dueToday)}` : ''}`
-          : '<p class="empty-line">Niente in scadenza per oggi.</p>'}
+        <div class="dash-col">
+        <section class="card">
+          ${cardHead('Da fare adesso', `<button type="button" class="btn small" data-action="new-task" data-due="${t}">${icon('plus')} Attività</button>`)}
+          ${overdue.length ? `<h3 class="sub danger-text">Scadute</h3>${taskList(overdue)}` : ''}
+          ${dueToday.length ? `<h3 class="sub">Oggi</h3>${taskList(dueToday)}` : ''}
           ${week.length ? `<h3 class="sub">Prossimi 7 giorni</h3>${taskList(week)}` : ''}
-        </section>
-        <section class="card">
-          ${cardHead('Da ricontattare')}
-          ${followHtml}
-        </section>
-        <section class="card">
-          ${cardHead('Progetti attivi', '<a class="btn small ghost" href="#/progetti">Tutti</a>')}
-          ${projectsHtml}
+          ${overdue.length + dueToday.length + week.length ? '' : '<p class="empty-line">Niente in scadenza nei prossimi 7 giorni.</p>'}
+          ${follow.length ? `<h3 class="sub">Da ricontattare</h3><ul class="people">${follow.map(({ contact: c, due, reason }) => `
+            <li class="person">
+              <a href="#/contatti/${c.id}" class="person-link">${avatar(s.contactName(c))}
+                <span><strong>${esc(s.contactName(c))}</strong>
+                <small class="muted">${reason === 'cadence' ? `ogni ${Number(c.cadenceDays)} giorni` : 'follow-up programmato'}${c.company ? ' · ' + esc(c.company) : ''}</small></span>
+              </a>
+              ${dueChip(due)}
+              <button type="button" class="btn small" data-action="log-interaction" data-contact="${c.id}" title="Registra un contatto avvenuto">Registra</button>
+            </li>`).join('')}</ul>` : ''}
+          <p class="card-more"><a href="#/attivita">Tutte le ${open.length} attività aperte</a></p>
         </section>
         <section class="card">
           ${cardHead('Ultime interazioni', `<button type="button" class="btn small" data-action="log-interaction">${icon('plus')} Registra</button>`)}
-          ${recent.length ? timeline(recent) : '<p class="empty-line">Registra chiamate, incontri e messaggi per ricordare cosa vi siete detti.</p>'}
+          ${recent.length ? `${timeline(recent)}<p class="card-more"><a href="#/diario">Apri il diario</a></p>` : '<p class="empty-line">Registra chiamate, incontri e messaggi per ricordare cosa vi siete detti.</p>'}
         </section>
         ${bdays.length ? `<section class="card">
           ${cardHead('Compleanni in arrivo')}
@@ -299,7 +350,16 @@
               <span><strong>${esc(s.contactName(c))}</strong><small class="muted">${esc(U.fmtDate(date, false))}</small></span></a>
               <span class="due ${date === t ? 'today' : ''}">${icon('gift')}${esc(U.relDate(date))}</span></li>`).join('')}</ul>
         </section>` : ''}
-      </div>`;
+        </div>
+        <div class="dash-col">
+        <section class="card">
+          ${cardHead(area ? 'Progetti e prossimo passo' : 'Priorità e prossimo passo')}
+          ${projectsHtml}
+          ${area ? '' : `<p class="card-more"><a href="#/progetti">Tutti i ${active.length} progetti attivi</a></p>`}
+        </section>
+        </div>
+      </div>
+      <p class="home-links"><a href="#/diario">Diario</a><a href="#/aziende">Aziende</a><a href="#/dati">Dati e sincronizzazione</a></p>`;
   }
 
   /* ---------- Contatti ---------- */
@@ -310,24 +370,38 @@
 
   const CONTACT_SORT = [['name', 'Ordina per nome'], ['recent', 'Contattati di recente'], ['followup', 'Prossimo follow-up'], ['created', 'Aggiunti di recente']];
 
+  /** Persone e aziende sono due modi di vedere la stessa rubrica. */
+  function contactTabs(on) {
+    return `<nav class="page-tabs" aria-label="Rubrica"><a href="#/contatti" class="${on === 'contacts' ? 'on' : ''}">Persone</a><a href="#/aziende" class="${on === 'companies' ? 'on' : ''}">Aziende ed enti</a></nav>`;
+  }
+
+  const LINKEDIN = '__linkedin';
+  const FILTER_KEYS = ['sector', 'level', 'network', 'quality', 'group', 'tag'];
+
   const contactsPage = {
     visibleIds: [],
     groupIds: [],
     render() {
       const s = S();
       const st = state.contacts;
-      const total = s.all('contacts').length;
+      const linked = s.all('contacts').filter((c) => s.isLinkedInOnly(c)).length;
+      const own = s.all('contacts').length - linked;
+      const inArea = state.scope.area ? s.all('contacts').filter((c) => s.inArea('contacts', c, state.scope.area)).length : 0;
+      const nFilters = FILTER_KEYS.filter((k) => st[k]).length;
       return `
         <div class="page-head">
-          <div><h1>Contatti</h1><p class="muted">${total} ${total === 1 ? 'contatto' : 'contatti'}</p></div>
+          <div><h1>Contatti</h1><p class="muted">${state.scope.area ? `${plural(inArea, 'contatto', 'contatti')} · ${esc(A.AREAS[state.scope.area].full)}` : `${plural(own, 'contatto', 'contatti')}${linked ? ` · altri ${linked} solo da LinkedIn` : ''}`}</p></div>
           <div class="actions">
             <button type="button" class="btn" data-action="import-contacts">${icon('upload')} Importa</button>
             <button type="button" class="btn primary" data-action="new-contact">${icon('plus')} Nuovo contatto</button>
           </div>
         </div>
+        ${contactTabs('contacts')}
         <div class="filters">
           <input type="search" data-filter="contacts.q" value="${esc(st.q)}" placeholder="Cerca per nome, azienda, email, tag…" aria-label="Cerca contatti">
-          <div class="filter-selects">
+          <button type="button" class="btn ${nFilters ? 'has-filters' : ''}" data-action="toggle-filters" aria-expanded="${!!st.filtersOpen}">Filtri${nFilters ? ` · ${nFilters}` : ''}</button>
+          ${nFilters || st.q || st.category ? '<button type="button" class="btn ghost" data-action="reset-contacts">Azzera</button>' : ''}
+          <div class="filter-selects" ${st.filtersOpen ? '' : 'hidden'}>
             ${CRM.network.filters(st,select)}
             ${select('contacts.group', st.group, [['', 'Nessun raggruppamento'], ...Object.entries(s.GROUP_BY).map(([k, v]) => [k, `Raggruppa: ${v.toLowerCase()}`])], 'Raggruppa')}
             ${select('contacts.tag', st.tag, [['', 'Tutti i tag'], ...s.allTags().map((t) => [t, t])], 'Tag')}
@@ -342,7 +416,8 @@
       const s = S();
       const st = state.contacts;
       const rows = s.all('contacts')
-        .filter((c) => (skipCategory || !st.category || (st.category === '__none' ? !L().category[c.category] : c.category === st.category))
+        .filter((c) => s.inArea('contacts', c, state.scope.area)
+          && (skipCategory || this.inCategory(c, st))
           && (!st.tag || c.tags.some((t) => t.toLowerCase() === st.tag.toLowerCase()))
           && CRM.network.match(c,st))
         .map((c) => ({ c, last: s.lastInteractionDate(c.id), fu: s.followUpOf(c) }));
@@ -355,6 +430,15 @@
       };
       if(skipCategory) return rows;
       return rows.sort(sorters[st.sort] || byName);
+    },
+    /** Pulsanti sopra l'elenco. I contatti presenti solo per LinkedIn restano a parte, ma la ricerca li trova sempre. */
+    inCategory(c, st) {
+      const linked = S().isLinkedInOnly(c);
+      if (st.category === LINKEDIN) return linked;
+      if (!st.category) return !linked || !!st.q || FILTER_KEYS.some((k) => st[k]);
+      if (st.category.startsWith('ets:')) return A.etsRolesOf(c).includes(st.category.slice(4));
+      if (st.category === '__none') return !linked && !L().category[c.category];
+      return c.category === st.category;
     },
     groups(rows) {
       const byId = new Map(rows.map((r) => [r.c.id, r]));
@@ -371,16 +455,22 @@
       const st = state.contacts;
       const base = this.rows({ skipCategory: true });
       const counts = {};
+      const add = (k) => { counts[k] = (counts[k] || 0) + 1; };
+      const ets = state.scope.area === 'ets';
       for (const { c } of base) {
-        const k = L().category[c.category] ? c.category : '__none';
-        counts[k] = (counts[k] || 0) + 1;
+        if (S().isLinkedInOnly(c)) add(LINKEDIN);
+        else if (ets) A.etsRolesOf(c).forEach((k) => add(`ets:${k}`));
+        else add(L().category[c.category] ? c.category : '__none');
       }
+      const all = base.filter(({ c }) => this.inCategory(c, { ...st, category: '' })).length;
       const chip = (value, label, n, cls = '') => `<button type="button" class="seg-chip ${cls} ${st.category === value ? 'on' : ''}"
           data-action="filter-category" data-value="${value}" aria-pressed="${st.category === value}">${esc(label)} <span class="n">${n}</span></button>`;
       return `<div class="seg-chips" role="group" aria-label="Filtra per categoria">
-          ${chip('', 'Tutti', base.length)}
+          ${chip('', 'Tutti', all)}
+          ${ets ? Object.entries(A.ETS_ROLES).map(([k, [label]]) => chip(`ets:${k}`, label, counts[`ets:${k}`] || 0)).join('') : ''}
           ${Object.entries(L().category).filter(([k]) => counts[k] || st.category === k).map(([k, v]) => chip(k, v, counts[k] || 0, `cat-${k}`)).join('')}
           ${counts.__none || st.category === '__none' ? chip('__none', 'Senza categoria', counts.__none || 0) : ''}
+          ${counts[LINKEDIN] || st.category === LINKEDIN ? chip(LINKEDIN, 'Solo LinkedIn', counts[LINKEDIN] || 0) : ''}
         </div>`;
     },
     rowHtml({ c, last, fu }) {
@@ -394,7 +484,7 @@
                 <span><a class="row-link" data-preview="${esc(c.id)}" href="#/contatti/${c.id}"><strong>${esc(name)}</strong></a>
                 <small class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</small></span>
               </span>
-              <span class="cell-tags">${categoryBadge(c.category)}${tagList(c.tags)}</span>
+              <span class="cell-tags">${contactPills(c)}${categoryBadge(c.category)}${tagList(c.tags.slice(0, 3))}${c.tags.length > 3 ? `<span class="tag" title="${esc(c.tags.slice(3).join(', '))}">+${c.tags.length - 3}</span>` : ''}</span>
               <span class="cell-muted">${last ? esc(U.relDate(last)) : '<span class="muted">—</span>'}</span>
               <span class="cell-fu">${fu ? dueChip(fu.due) : '<span class="muted">—</span>'}</span>
               <span class="row-actions">
@@ -461,7 +551,7 @@
           <div class="tr th">
             <span class="cell-check"><input type="checkbox" data-select-all aria-label="Seleziona tutti i contatti visibili"
               ${nSel && nSel === rows.length ? 'checked' : ''} ${nSel && nSel < rows.length ? 'data-indeterminate' : ''}></span>
-            <span>Nome</span><span>Categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span><span class="sr-only">Azioni</span>
+            <span>Nome</span><span>Ambito, categoria e tag</span><span>Ultimo contatto</span><span>Follow-up</span><span class="sr-only">Azioni</span>
           </div>
           ${body}
         </div>
@@ -476,6 +566,11 @@
             <option value="">Categoria…</option>
             ${Object.entries(L().category).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}
             <option value="__none">Nessuna categoria</option>
+          </select>
+          <select data-bulk="area" aria-label="Aggiungi un ambito ai selezionati">
+            <option value="">Ambito…</option>
+            ${Object.entries(A.AREAS).map(([k, a]) => `<option value="${k}">Aggiungi ${esc(a.label)}</option>`).join('')}
+            <option value="__none">Togli tutti gli ambiti</option>
           </select>
           <button type="button" class="btn small" data-action="bulk-tags" title="Aggiungi o togli tag">${icon('tag')} Tag</button>
           ${n >= 2 ? `<button type="button" class="btn small" data-action="bulk-merge" title="Unisci in un solo contatto">${icon('merge')} Unisci</button>` : ''}
@@ -583,7 +678,7 @@
         <div class="profile-main">
           <h1>${esc(name)}</h1>
           ${c.role || c.company ? `<p class="muted">${esc([c.role, c.firstName || c.lastName ? c.company : ''].filter(Boolean).join(' · '))}</p>` : ''}
-          <div class="tags-row">${categoryBadge(c.category)}${tagList(c.tags)}</div>
+          <div class="tags-row">${contactPills(c)}${categoryBadge(c.category)}${tagList(c.tags)}</div>
         </div>
         <div class="profile-actions">
           <button type="button" class="btn primary" data-action="log-interaction" data-contact="${c.id}">${icon('chat')} Registra interazione</button>
@@ -658,10 +753,10 @@
   const tasksPage = {
     render() {
       const st = state.tasks;
-      const projects = S().all('projects').slice().sort((a, b) => a.name.localeCompare(b.name, 'it'));
+      const projects = S().all('projects').filter((p) => inScope('projects', p)).sort((a, b) => a.name.localeCompare(b.name, 'it'));
       return `
         <div class="page-head">
-          <div><h1>Attività</h1><p class="muted">${S().tasksFor({ open: true }).length} aperte</p></div>
+          <div><h1>Attività</h1><p class="muted">${plural(S().tasksFor({ open: true }).filter((t) => inScope('tasks', t)).length, 'aperta', 'aperte')}</p></div>
           <div class="actions">
             <div class="seg" role="group" aria-label="Vista">
               <button type="button" class="${st.view === 'list' ? 'on' : ''}" data-action="task-view" data-view="list" aria-pressed="${st.view === 'list'}">${icon('list')} Elenco</button>
@@ -683,6 +778,7 @@
     filtered(ignoreStatus) {
       const st = state.tasks;
       return S().all('tasks').filter((t) => {
+        if (!inScope('tasks', t)) return false;
         if (!ignoreStatus) {
           if (st.status === 'open' && t.status === 'done') return false;
           if (!['open', 'all'].includes(st.status) && t.status !== st.status) return false;
@@ -740,7 +836,7 @@
       const st = state.projects;
       return `
         <div class="page-head">
-          <div><h1>Progetti</h1><p class="muted">${S().all('projects').filter((p) => p.status === 'active').length} attivi su ${S().all('projects').length}</p></div>
+          <div><h1>Progetti</h1><p class="muted">${plural(activeProjects().filter((p) => inScope('projects', p)).length, 'attivo', 'attivi')}</p></div>
           <div class="actions"><button type="button" class="btn primary" data-action="new-project">${icon('plus')} Nuovo progetto</button></div>
         </div>
         <div class="filters">
@@ -752,32 +848,63 @@
     list() {
       const s = S();
       const st = state.projects;
-      const all = s.all('projects');
+      const { area, line } = state.scope;
+      const all = s.all('projects').filter((p) => !A.isDeal(p));
       if (!all.length) {
         return empty('folder', 'Nessun progetto', 'Raccogli qui i progetti che segui: obiettivi, attività, persone coinvolte, documenti e diario.',
           `<button type="button" class="btn primary" data-action="new-project">${icon('plus')} Nuovo progetto</button>`);
       }
       const list = all.filter((p) => {
+        if (!inScope('projects', p)) return false;
         if (st.status === 'current' && !['active', 'paused', 'idea'].includes(p.status)) return false;
         if (!['current', 'all'].includes(st.status) && p.status !== st.status) return false;
         return U.matches(st.q, p.name, p.description, p.tags);
       }).sort((a, b) => (PROJECT_ORDER[a.status] ?? 9) - (PROJECT_ORDER[b.status] ?? 9)
         || (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1)
         || (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
-      if (!list.length) return empty('search', 'Nessun progetto trovato', 'Prova a cambiare i filtri.');
-      return `<div class="project-grid">${list.map((p) => {
+      if (st.q && !list.length) return empty('search', 'Nessun progetto trovato', 'Prova a cambiare i filtri o a scegliere "Tutto".');
+      return this.sections(list, area, line, !st.q && ['current', 'active'].includes(st.status));
+    },
+    /** Una sezione per ambito, divisa per linea. Con showEmpty le linee vuote restano visibili, pronte da riempire. */
+    sections(list, area, line, showEmpty) {
+      const grid = (items) => `<div class="project-grid">${items.map((p) => this.card(p)).join('')}</div>`;
+      const block = (k) => {
+        const a = A.AREAS[k];
+        const mine = list.filter((p) => A.placeOf(p).area === k);
+        const of = (l) => mine.filter((p) => A.placeOf(p).line === l);
+        const lines = Object.entries(a.lines).filter(([l]) => !line || l === line);
+        const add = (l) => `<button type="button" class="btn small ghost" data-action="new-project" data-area="${k}" data-line="${l}">${icon('plus')} Progetto</button>`;
+        const sub = (l, label) => {
+          const items = of(l);
+          if (!items.length && !showEmpty) return '';
+          return `<div class="line-block"><header><h3>${esc(label)} <span class="count">${items.length}</span></h3>${add(l)}</header>
+            ${items.length ? grid(items) : '<p class="empty-line">Nessun progetto in questa linea.</p>'}</div>`;
+        };
+        if (!mine.length && !showEmpty) return '';
+        return `<section class="area-block area-${k}">
+            ${area && lines.length ? '' : `<header class="area-head"><h2>${esc(a.label)}</h2><span class="muted small">${esc(a.full)}</span>${lines.length ? '' : add('')}</header>`}
+            ${lines.length ? lines.map(([l, label]) => sub(l, label)).join('') + (of('').length && !line ? sub('', 'Linea da scegliere') : '')
+              : mine.length ? grid(mine) : '<p class="empty-line">Nessun progetto.</p>'}
+          </section>`;
+      };
+      const orphans = area ? [] : list.filter((p) => !A.placeOf(p).area);
+      const html = (orphans.length ? `<section class="area-block"><header class="area-head"><h2>Senza ambito</h2><span class="muted small">Apri il progetto e scegli dove rientra</span></header>${grid(orphans)}</section>` : '')
+        + Object.keys(A.AREAS).filter((k) => !area || k === area).map(block).join('');
+      return html || empty('folder', 'Nessun progetto', 'Prova a cambiare i filtri.');
+    },
+    card(p) {
+      const s = S();
         const stats = s.projectStats(p.id);
         const people = p.contactIds.map((id) => s.get('contacts', id)).filter(Boolean);
         return `<a class="card project-card status-${p.status}" href="#/progetti/${p.id}">
-            <div class="pc-head"><h3>${esc(p.name)}</h3>${badge('project', p.status)}</div>
-            ${p.description ? `<p class="pc-desc">${esc(p.description)}</p>` : ''}
-            ${progress(stats.progress, stats.total ? `${stats.done}/${stats.total} attività` : 'nessuna attività')}
+            <div class="pc-head"><h3>${esc(p.name)}</h3>${p.status === 'active' ? '' : badge('project', p.status)}</div>
+            ${stepHtml(p)}
+            ${stats.total ? progress(stats.progress, `${stats.done}/${stats.total}`) : ''}
             <div class="pc-foot">
               <div class="meta">${priorityTag(p.priority)}${p.dueDate ? dueChip(p.dueDate, p.status === 'done') : ''}${stats.overdue ? `<span class="due overdue">${stats.overdue} scadut${stats.overdue === 1 ? 'a' : 'e'}</span>` : ''}</div>
               <div class="avatars">${people.slice(0, 4).map((c) => avatar(s.contactName(c), 'sm')).join('')}${people.length > 4 ? `<span class="avatar sm more">+${people.length - 4}</span>` : ''}</div>
             </div>
           </a>`;
-      }).join('')}</div>`;
     },
   };
 
@@ -793,12 +920,13 @@
     const done = tasks.filter((t) => t.status === 'done');
 
     return `
-      <a class="back" href="#/progetti">${icon('back')} Progetti</a>
+      <a class="back" href="${A.isDeal(p) ? '#/opportunita' : '#/progetti'}">${icon('back')} ${A.isDeal(p) ? 'Opportunità' : 'Progetti'}</a>
       <section class="card project-hero">
         <div class="ph-top">
           <div>
+            <p class="place-line">${areaPill(A.placeOf(p), { withLine: true }) || `<button type="button" class="link" data-action="edit-project" data-id="${p.id}">Scegli l'ambito</button>`}</p>
             <h1>${esc(p.name)}</h1>
-            ${p.stage?`<p><a href="#/opportunita">Opportunità</a> · ${esc(p.stage)} · ${esc(p.service||'')} · ${esc(p.amount||0)} €</p><p>${esc(p.nextAction||'')} ${p.referrer?' · Segnalatore '+esc(p.referrer):''}</p>`:''}
+            ${p.stage?`<p>${esc([p.stage, p.service, `${p.amount || 0} €`].filter(Boolean).join(' · '))}</p><p>${esc(p.nextAction||'')} ${p.referrer?' · Segnalatore '+esc(p.referrer):''}</p>`:''}
             <div class="meta">
               ${priorityTag(p.priority)}
               ${p.startDate ? `<span class="muted small">Dal ${esc(U.fmtDate(p.startDate))}</span>` : ''}
@@ -887,7 +1015,7 @@
         return empty('book', 'Il diario è vuoto', 'Registra chiamate, incontri, email e note: ritroverai tutto qui e nelle schede di contatti e progetti.',
           `<button type="button" class="btn primary" data-action="log-interaction">${icon('plus')} Nuova voce</button>`);
       }
-      const items = all.filter((i) => (!st.type || i.type === st.type) && U.matches(st.q, i.summary,
+      const items = all.filter((i) => inScope('interactions', i) && (!st.type || i.type === st.type) && U.matches(st.q, i.summary,
         s.contactName(s.get('contacts', i.contactId)), (s.get('projects', i.projectId) || {}).name));
       if (!items.length) return empty('search', 'Nessuna voce trovata', 'Prova a cambiare i filtri.');
       const months = [];
@@ -1021,7 +1149,7 @@
   }
 
   CRM.views = {
-    dashboard, contactsPage, contactDetail, tasksPage, projectsPage, projectDetail, diaryPage, dataPage,
+    areaPill, contactPills, contactTabs, scopeBar, dashboard, contactsPage, contactDetail, tasksPage, projectsPage, projectDetail, diaryPage, dataPage,
     avatar, projectChip, contactChip, dueChip, contactNeighbors,
   };
 })(window);

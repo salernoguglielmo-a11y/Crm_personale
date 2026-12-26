@@ -36,11 +36,12 @@
   /* ---------- Navigazione ---------- */
 
   const view = document.getElementById('view');
+  const scopeBar = document.getElementById('scope-bar');
   let current = { page: 'dashboard', id: null };
 
   const ROUTES = {
     '': { page: 'dashboard', title: 'Home', nav: 'home' },
-    aziende: {page:'companies',title:'Aziende',nav:'aziende'},
+    aziende: {page:'companies',title:'Aziende',nav:'contatti'},
     opportunita: {page:'deals',title:'Opportunità',nav:'opportunita'},
     contatti: { page: 'contacts', title: 'Contatti', nav: 'contatti' },
     attivita: { page: 'tasks', title: 'Attività', nav: 'attivita' },
@@ -82,6 +83,7 @@
     const scroll = window.scrollY;
     const focusedFilter = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
     if (changed && r.page !== 'contacts') state.contacts.selected.clear();
+    scopeBar.innerHTML = V.scopeBar(r.page, r.id);
     view.innerHTML = renderPage(r);
     markIndeterminate(view);
     document.title = `${pageTitle(r)} · CRM Personale`;
@@ -138,11 +140,27 @@
     };
   }
 
+  /** Cambia ambito in tutto il CRM. Da una scheda si torna all'elenco, che è ciò che l'ambito filtra. */
+  function setScope(area, line = '', href = '') {
+    state.scope = { area, line };
+    state.contacts.category = '';
+    state.contacts.page = 0;
+    state.tasks.projectId = '';
+    CRM.savePrefs();
+    const list = { contacts: '#/contatti', projects: '#/progetti', companies: '#/aziende' }[current.page];
+    const target = href || (current.id && list) || '';
+    if (target && target !== location.hash) location.hash = target; else render(false);
+  }
+
   let filterTimer;
   const actions = {
     'page-contacts': el=>{state.contacts.page=Number(el.dataset.page);refreshList();window.scrollTo(0,0)},
     'reset-contacts': ()=>{Object.assign(state.contacts,{q:'',category:'',tag:'',group:'',sector:'',level:'',network:'',quality:'',page:0});render()},
-    'new-deal': el=>F.project(null,{stage:'Contatto',contactIds:el.dataset.contact?[el.dataset.contact]:[]}),
+    'set-area': (el) => setScope(el.dataset.area),
+    'set-line': (el) => setScope(state.scope.area, el.dataset.line),
+    'open-area': (el) => setScope(el.dataset.area, el.dataset.line, el.dataset.href),
+    'toggle-filters': () => { state.contacts.filtersOpen = !state.contacts.filtersOpen; render(true); },
+    'new-deal': el=>F.project(null,{stage:'Da contattare',contactIds:el.dataset.contact?[el.dataset.contact]:[]}),
 
     'new-contact': () => F.contact(null),
     'edit-contact': (el) => F.contact(el.dataset.id),
@@ -206,7 +224,7 @@
       store.save('tasks', { id: t.id, status: done ? 'done' : 'todo' });
       if (done) UI.toast('Attività completata');
     },
-    'new-project': () => F.project(null),
+    'new-project': (el) => F.project(null, el.dataset.area ? { area: el.dataset.area, line: el.dataset.line } : {}),
     'edit-project': (el) => F.project(el.dataset.id),
     'log-interaction': (el) => {
       const { contactId, projectId } = ctx(el);
@@ -318,6 +336,7 @@
     clearTimeout(filterTimer);
     if(page==='contacts'){state.contacts.page=0;if(field==='q'){filterTimer=setTimeout(refreshList,160);return;}}
     if (key === 'contacts.group' || key === 'contacts.sort') CRM.savePrefs();
+    if (page === 'contacts' && field !== 'q') { render(true); return; } // aggiorna anche il pulsante Filtri
     refreshList();
   });
 
@@ -390,6 +409,15 @@
       el.value = '';
       return;
     }
+    if (el.dataset.bulk === 'area' && el.value) {
+      const add = el.value === '__none' ? null : el.value;
+      const { result: n, undo } = store.undoable(() => store.updateMany('contacts', selectedContacts(), (c) => ({
+        areas: add ? [...new Set([...store.contactAreas(c), add])] : [],
+      })));
+      F.offerUndo(n ? `${add ? `Ambito ${root.CRMAreas.AREAS[add].label} aggiunto` : 'Ambiti rimossi'} su ${n} ${n === 1 ? 'contatto' : 'contatti'}` : 'Nessuna modifica', n ? undo : null);
+      el.value = '';
+      return;
+    }
     if (el.dataset.change === 'project-status') {
       store.save('projects', { id: el.dataset.id, status: el.value });
       UI.toast(`Stato: ${store.LABELS.projectStatus[el.value]}`);
@@ -408,6 +436,7 @@
       due: form.elements.due.value || '',
       status: 'todo',
       priority: 'medium',
+      area: form.dataset.project ? '' : state.scope.area,
       projectId: form.dataset.project || '',
       contactId: form.dataset.contact || '',
       notes: '',
@@ -481,7 +510,7 @@
     const r = store.search(q);
     const section = (title, items) => (items.length ? `<div class="sr-group"><h4>${title}</h4>${items.join('')}</div>` : '');
     const html = section('Contatti', r.contacts.map((c) => `<a class="sr-item" href="#/contatti/${c.id}">${V.avatar(store.contactName(c), 'sm')}<span>${U.esc(store.contactName(c))}<small class="muted">${U.esc(c.company || c.email || '')}</small></span></a>`))
-      + section('Progetti', r.projects.map((p) => `<a class="sr-item" href="#/progetti/${p.id}">${UI.icon('folder')}<span>${U.esc(p.name)}<small class="muted">${U.esc(store.LABELS.projectStatus[p.status] || '')}</small></span></a>`))
+      + section('Progetti', r.projects.map((p) => `<a class="sr-item" href="#/progetti/${p.id}">${UI.icon('folder')}<span>${U.esc(p.name)}<small class="muted">${U.esc([(root.CRMAreas.AREAS[root.CRMAreas.placeOf(p).area] || {}).label, p.stage || store.LABELS.projectStatus[p.status]].filter(Boolean).join(' · '))}</small></span></a>`))
       + section('Attività', r.tasks.map((t) => `<button type="button" class="sr-item" data-action="edit-task" data-id="${t.id}">${UI.icon('check')}<span>${U.esc(t.title)}<small class="muted">${U.esc(store.LABELS.taskStatus[t.status])}${t.due ? ' · ' + U.esc(U.fmtDate(t.due)) : ''}</small></span></button>`));
     searchBox.innerHTML = html || `<p class="sr-empty">Nessun risultato per "${U.esc(q)}"</p>`;
     searchBox.hidden = false;
@@ -606,6 +635,7 @@
     if (kind === 'contact') F.contact(null);
     if (kind === 'task') actions['new-task'](b);
     if (kind === 'project') F.project(null);
+    if (kind === 'deal') actions['new-deal'](b);
     if (kind === 'interaction') actions['log-interaction'](b);
   }));
 

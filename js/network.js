@@ -1,9 +1,10 @@
 (() => {
 'use strict';
 const C=window.CRM,U=window.CRMUtils,UI=window.CRMUI,E=U.esc,N=U.norm,S=()=>C.store;
-const contacts=()=>S().all('contacts'), deals=()=>S().all('projects').filter(p=>p.stage);
+const A=window.CRMAreas,scope=()=>C.viewState.scope,inScope=(k,x)=>S().inArea(k,x,scope().area,scope().line);
+const contacts=()=>S().all('contacts'), deals=()=>S().all('projects').filter(p=>p.stage&&inScope('projects',p));
 const money=n=>Number(n||0).toLocaleString('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:0});
-const stages=['Contatto','Da contattare','Primo incontro','Proposta','Negoziazione','Incarico','Persa'];
+const stages=['Da contattare','Primo incontro','Proposta','Negoziazione','Incarico','Persa'];
 const sectors={'Legale':/avvocat|legal|lawyer|counsel|law firm|lexia|studio legale/,'Compliance':/compliance|antiriciclaggio|\baml\b|privacy|\b231\b/,'Finanza':/banc[ao]|bank|finanz|financ|invest|venture capital|fintech|commercialista/,'Tecnologia':/software|technology|tecnolog|cyber|digital|\bai\b|developer|\bict\b/,'Istituzioni':/ministero|comune di|ambasciata|embassy|pubblica amministrazione|presidenza del consiglio/,'Terzo settore':/fondazione|associazione|\bets\b|onlus|\baps\b/,'Università':/universit|professor|ricercat|politecnico/,'Energia':/energy|energia|rinnovabil/,'Marketing':/marketing|comunicazione|communication/,'Risorse umane':/recruit|talent acquisition|human resources|\bhr\b/,'Sanità':/ospedale|pharma|medico|healthcare/};
 const levels={'Founder':/founder|fondator|cofondatrice/,'Partner':/\bpartner\b(?!ship)/,'Direzione':/\bc(e|t|o|f|i|l|m)o\b|director|direttor|president|amministratore|head of/,'Manager':/manager|responsabile/,'Senior':/senior|\bsr\b/,'Junior':/junior|intern\b|trainee|praticante|stagista/};
 const detected=(obj,s)=>Object.keys(obj).filter(k=>obj[k].test(s));
@@ -22,7 +23,7 @@ const fields=()=>[{name:'sector',label:'Settore',type:'select',options:options(O
 function filters(st,sel){
  watch();
  const nets=[...new Set(contacts().flatMap(c=>profile(c).network))].sort();
- return [['sector',options(Object.keys(sectors),'Tutti i settori')],['level',options(Object.keys(levels),'Seniority')],['network',options(nets,'Tutti i network')],['quality',[['','Completezza'],['review','Identità da verificare'],['missing','Senza ruolo o azienda'],['email','Con email'],['phone','Con telefono'],['silent','Da risentire · 90 giorni']]]].map(([k,opts])=>sel('contacts.'+k,st[k],opts,opts[0][1])).join('')+'<button class="btn small" data-action="reset-contacts">Azzera</button>';
+ return [['sector',options(Object.keys(sectors),'Tutti i settori')],['level',options(Object.keys(levels),'Seniority')],['network',options(nets,'Tutti i network')],['quality',[['','Completezza'],['review','Identità da verificare'],['missing','Senza ruolo o azienda'],['email','Con email'],['phone','Con telefono'],['silent','Da risentire · 90 giorni']]]].map(([k,opts])=>sel('contacts.'+k,st[k],opts,opts[0][1])).join('');
 }
 function match(c,st){
  const p=profile(c);
@@ -38,15 +39,13 @@ function pager(page,total,size){
 const orgkey=s=>N(s).replace(/\s+/g,' ');
 function orgs(){
  const map=new Map();
- for(const c of contacts()){const k=orgkey(c.company);if(!k)continue;if(!map.has(k))map.set(k,{name:c.company,people:[]});map.get(k).people.push(c)}
+ for(const c of contacts()){if(scope().area&&!S().inArea('contacts',c,scope().area))continue;const k=orgkey(c.company);if(!k)continue;if(!map.has(k))map.set(k,{name:c.company,people:[]});map.get(k).people.push(c)}
  return [...map.values()].sort((a,b)=>b.people.length-a.people.length||a.name.localeCompare(b.name,'it'));
 }
-const openDeals=()=>deals().filter(p=>!['Incarico','Persa'].includes(p.stage)&&!['archived','done'].includes(p.status));
+const stageOf=p=>p.stage==='Contatto'?'Da contattare':p.stage;
+const openDeals=(area)=>S().all('projects').filter(p=>A.isDeal(p)&&p.stage!=='Persa'&&!['archived','done'].includes(p.status)&&(area?S().inArea('projects',p,area):inScope('projects',p)));
 const total=(list,weighted=false)=>list.reduce((v,p)=>v+Number(p.amount||0)*(weighted?Number(p.probability||0)/100:1),0);
-function summary(){
- const a=contacts(),op=openDeals(),review=a.filter(c=>c.tags.includes('Identità da verificare')).length;
- return `<section class="nrhero"><a href="#/aziende"><small>Aziende ed enti</small><strong>${orgs().length}</strong>Esplora la rete ↗</a><a href="#/opportunita"><small>Opportunità aperte · ${op.length}</small><strong>${money(total(op))}</strong>Valore ponderato ${money(total(op,true))}</a><a href="#/contatti" data-quality="review"><small>Identità da verificare</small><strong>${review}</strong>Rivedi contatti ↗</a><a href="#/contatti" data-quality="silent"><small>Da risentire</small><strong>${a.filter(c=>match(c,{quality:'silent'})).length}</strong>Ultimo scambio ≥ 90 giorni</a></section>`;
-}
+const dealSummary=area=>{const op=openDeals(area);return {n:op.length,value:money(total(op))}};
 const link=c=>`<a class="nrperson" href="#/contatti/${E(c.id)}" data-preview="${E(c.id)}"><b>${E(S().contactName(c))}</b><small>${E(c.role||c.company)}</small></a>`;
 const orgUrl=c=>'#/aziende/'+encodeURIComponent(c.id);
 let orgQ='',orgPage=0;
@@ -57,25 +56,37 @@ function orgList(){
 }
 function companies(id){
  const c=id&&S().get('contacts',id);
- if(!c?.company)return `<div class="page-head"><h1>Aziende ed enti</h1><a class="btn" href="#/opportunita">Opportunità</a></div><input id="orgsearch" type="search" aria-label="Cerca azienda o persona" placeholder="Cerca azienda o persona" value="${E(orgQ)}"><div id="orglist">${orgList()}</div>`;
+ if(!c?.company)return `<div class="page-head"><h1>Contatti</h1></div>${C.views.contactTabs('companies')}<input id="orgsearch" type="search" aria-label="Cerca azienda o persona" placeholder="Cerca azienda o persona" value="${E(orgQ)}"><div id="orglist">${orgList()}</div>`;
  const people=contacts().filter(x=>orgkey(x.company)===orgkey(c.company)),ids=new Set(people.map(x=>x.id)),projects=S().all('projects').filter(p=>p.contactIds.some(x=>ids.has(x)));
  const history=S().interactionsFor().filter(i=>ids.has(i.contactId)||projects.some(p=>p.id===i.projectId));
  return `<a href="#/aziende">← Aziende ed enti</a><div class="page-head"><h1>${E(c.company)}</h1></div><section class="card"><h2>Persone · ${people.length}</h2><div class="nrgrid">${people.map(link).join('')}</div></section><section class="card"><h2>Progetti e opportunità</h2>${projectLinks(projects)}<h2>Ultime interazioni</h2>${history.slice(0,15).map(i=>`<p>${E(i.date)} · ${E(i.summary||i.type)}</p>`).join('')||'Nessuna interazione'}</section>`;
 }
 function projectLinks(ps){return ps.map(p=>`<p><a href="#/progetti/${E(p.id)}">${E(p.name)}</a> · ${E(p.stage||S().LABELS.projectStatus[p.status])}</p>`).join('')||'<p class="muted">Nessun progetto collegato</p>'}
-function dealFields(p){return [{name:'stage',type:'select',label:'Fase commerciale',options:options(stages,'Solo progetto')},...(!p.stage?[]:[{name:'service',label:'Servizio'},{name:'amount',label:'Valore in euro',type:'number',min:0},{name:'probability',label:'Probabilità (%)',type:'number',min:0},{name:'nextAction',label:'Prossima azione'},{name:'referrer',label:'Segnalatore'}])]}
+function dealFields(p){return [{name:'stage',type:'select',label:'Fase',options:options(stages,'Nessuna').slice(1)},{name:'service',label:'Servizio'},{name:'amount',label:'Valore in euro',type:'number',min:0},{name:'probability',label:'Probabilità (%)',type:'number',min:0},{name:'nextAction',label:'Prossima azione',full:true},{name:'referrer',label:'Segnalatore'}]}
+function dealCard(p){
+ const people=p.contactIds.map(id=>S().get('contacts',id)).filter(Boolean);
+ return `<article class="deal"><a href="#/progetti/${E(p.id)}"><strong>${E(p.name)}</strong></a>${C.views.areaPill(A.placeOf(p),{withLine:true})}
+ <p class="deal-value">${money(p.amount)}${p.probability===''||p.probability==null?'':` · ${E(p.probability)}%`}</p>
+ ${p.nextAction?`<p class="deal-next">${E(p.nextAction)}</p>`:''}${people.length?`<div class="meta">${people.map(c=>`<a class="chip chip-project" href="#/contatti/${E(c.id)}" data-preview="${E(c.id)}">${E(S().contactName(c))}</a>`).join('')}</div>`:''}
+ <button class="btn small" data-action="edit-project" data-id="${E(p.id)}">Aggiorna fase</button></article>`;
+}
 function pipeline(){
- const op=openDeals();
- return `<div class="page-head"><div><h1>Opportunità</h1><p>${op.length} aperte · ${money(total(op))} · ${money(total(op,true))} ponderati</p></div><button class="btn primary" data-action="new-deal">+ Nuova opportunità</button></div><div class="nrgrid">${stages.map(stage=>{
- const ps=deals().filter(p=>p.stage===stage).sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999'));
- return `<section class="card nrlane"><h2>${stage} · ${ps.length}</h2><small>${money(total(ps))}</small>${ps.map(p=>`<article><a href="#/progetti/${E(p.id)}"><strong>${E(p.name)}</strong></a><p>${E(p.service)} · ${money(p.amount)} · ${p.probability===''||p.probability==null?'Probabilità assente':E(p.probability)+'%'}</p>${p.contactIds.map(id=>S().get('contacts',id)).filter(Boolean).map(link).join('')}<p>${E(p.nextAction)} ${E(p.dueDate)}</p><button class="btn small" data-action="edit-project" data-id="${E(p.id)}">Modifica fase e dati</button></article>`).join('')}</section>`}).join('')}</div>`;
+ const ar=A.AREAS[scope().area];
+ if(ar&&!ar.deals)return `<div class="page-head"><h1>Opportunità</h1></div><div class="empty"><h3>Qui non ci sono trattative</h3><p>Le opportunità riguardano SIAVS e Studio. Per ${E(ar.label)} si parte direttamente da un progetto.</p><div class="empty-actions"><a class="btn primary" href="#/progetti">Vai ai progetti</a></div></div>`;
+ const op=openDeals(),by=(a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999');
+ const closed=stage=>deals().filter(p=>p.stage===stage).sort(by);
+ const done=['Incarico','Persa'].map(stage=>[stage,closed(stage)]).filter(x=>x[1].length);
+ return `<div class="page-head"><div><h1>Opportunità</h1><p class="muted">${op.length} apert${op.length===1?'a':'e'} · ${money(total(op))} · ${money(total(op,true))} ponderati</p></div><button class="btn primary" data-action="new-deal">+ Nuova opportunità</button></div>
+ <div class="lanes">${stages.slice(0,-2).map(stage=>{const ps=op.filter(p=>stageOf(p)===stage).sort(by);
+ return `<section class="lane"><header><strong>${stage}</strong> <span class="count">${ps.length}</span></header>${ps.map(dealCard).join('')||'<p class="empty-line">Nessuna</p>'}</section>`}).join('')}</div>
+ ${done.map(([stage,ps])=>`<details class="card done-group"><summary>${stage==='Incarico'?'Diventate incarichi':'Perse'} (${ps.length})</summary>${projectLinks(ps)}</details>`).join('')}`;
 }
 function preview(c){
  const p=profile(c),id=E(c.id),name=S().contactName(c),email=encodeURIComponent(c.email||''),phone=(c.phone||'').replace(/\D/g,'');
  const ext=(url,title)=>`<a class="btn small" target="_blank" rel="noopener noreferrer" href="${E(url)}">${title}</a>`;
  const ps=S().all('projects').filter(x=>x.contactIds.includes(c.id)),history=S().interactionsFor({contactId:c.id});
  const related=contacts().filter(x=>x.id!==c.id&&((c.company&&orgkey(x.company)===orgkey(c.company))||ps.some(y=>y.contactIds.includes(x.id)))).slice(0,8);
- const m=UI.openModal({title:name,body:`<p>${E(c.role)}</p>${c.company?`<a href="${orgUrl(c)}">${E(c.company)} ↗</a>`:''}<p>${E(c.city)}</p>
+ const m=UI.openModal({title:name,body:`<p>${E(c.role)}</p><div class="meta">${C.views.contactPills(c)}</div>${c.company?`<a href="${orgUrl(c)}">${E(c.company)} ↗</a>`:''}<p>${E(c.city)}</p>
  <div class="nrbuttons">${c.email?ext('mailto:'+c.email,'Email')+ext('https://mail.google.com/mail/?view=cm&to='+email,'Gmail'):''}
  ${phone?ext('tel:'+c.phone,'Chiama')+ext('https://wa.me/'+phone,'WhatsApp'):''}
  ${/^https?:\/\//i.test(U.safeUrl(c.linkedin))?ext(U.safeUrl(c.linkedin),'LinkedIn'):''}
@@ -141,5 +152,5 @@ async function importLinkedIn(file){
  if(await UI.confirm(msg,{title:'Importazione LinkedIn',okLabel:'Importa'})){const r=S().importContacts(items);UI.toast(`${r.added} importati · ${r.skipped} ulteriori duplicati`);location.hash='#/contatti'}
  return true;
 }
-C.network={summary,filters,fields,match,pager,companies,pipeline,dealFields,importLinkedIn,duplicates(){watch();return dups??=S().findDuplicates()},invalidate(){dups=null;cache=new WeakMap()}};
+C.network={dealSummary,filters,fields,match,pager,companies,pipeline,dealFields,importLinkedIn,duplicates(){watch();return dups??=S().findDuplicates()},invalidate(){dups=null;cache=new WeakMap()}};
 })();
