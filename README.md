@@ -8,7 +8,7 @@ Si può usare dal computer e dal telefono (installabile come app) e funziona anc
 
 | Sezione | A cosa serve |
 | --- | --- |
-| **Home** | Il quadro della giornata: attività scadute e di oggi, i prossimi 7 giorni, chi ricontattare, progetti attivi con avanzamento, ultime interazioni, compleanni in arrivo. |
+| **Home** | Un riquadro per ambito, le attività in scadenza, chi ricontattare e il prossimo passo dei progetti prioritari. |
 | **Contatti** | Rubrica con categoria, tag, recapiti (link diretti a email, telefono e WhatsApp), note. Ogni scheda mostra attività, progetti e cronologia delle interazioni con quella persona. |
 | **Gruppi e navigazione** | L'elenco si può raggruppare per categoria, azienda, tag, città, iniziale, follow-up o data dell'ultimo contatto, con gruppi comprimibili e selezionabili in blocco; i pulsanti delle categorie mostrano quanti contatti ci sono in ciascuna. Nella scheda di un contatto le frecce (o i tasti <kbd>←</kbd> <kbd>→</kbd>, o uno scorrimento del dito sul telefono) passano al precedente o al successivo, nello stesso ordine e con gli stessi filtri dell'elenco. |
 | **Gestione rapida** | Seleziona più contatti con le caselle per cambiare categoria, aggiungere o togliere tag, esportarli, unirli o eliminarli insieme. Ogni riga ha azioni dirette (email, chiamata, modifica, elimina). L'app segnala i **possibili duplicati** (stessa email, telefono o nome) e li unisce in una sola scheda spostando attività e cronologia. |
@@ -26,6 +26,24 @@ gli elementi collegati e anche sugli altri dispositivi sincronizzati. Lo stesso 
 Altre comodità: ricerca globale (tasto <kbd>/</kbd>), menu "Nuovo" (tasto <kbd>N</kbd>), aggiunta rapida di attività
 dalle schede di progetti e contatti, "Elimina completate" nelle attività, <kbd>Ctrl</kbd>+<kbd>Invio</kbd> per salvare,
 <kbd>Esc</kbd> per chiudere o deselezionare, tema chiaro/scuro automatico.
+
+## Ambiti: SIAVS e Studio, ETS, Personale
+
+La barra in alto filtra tutte le pagine. La consulenza è un'unica area di lavoro, divisa al suo interno tra SIAVS e Studio a seconda del cliente; l'ETS è un ente distinto e resta separato:
+
+| Barra | Voci | Opportunità commerciali |
+| --- | --- | --- |
+| **SIAVS e Studio** | Volontariato di competenze (SIAVS) · Consulenza (SIAVS / Studio) | sì |
+| **ETS** (APS) | Progetti pro bono · Formazione · Bandi e vita associativa | no |
+| **Personale** | | no |
+
+- Un **progetto** sta in un solo ambito. Finché non è indicato si ricava dai tag (es. "SIAVS", "APS ETS", "Pro bono").
+- Un'**attività** eredita l'ambito del progetto.
+- Un **contatto** può stare in più ambiti: quelli indicati nella scheda più quelli dei suoi progetti. Per l'ETS si distinguono Donor, candidati, enti partner e organi.
+- Un'**opportunità** resta nella sua pagina fino alla fase "Incarico", poi compare tra i progetti.
+- I collegamenti importati da LinkedIn e mai usati stanno sotto "Solo LinkedIn"; la ricerca li trova comunque.
+
+Ambiti, linee e tag riconosciuti si modificano in `js/areas.js`.
 
 ## Come si usa
 
@@ -88,6 +106,7 @@ tramite `.gitignore`, così non finiscono per errore su GitHub.
 index.html            struttura della pagina
 css/style.css         stile (chiaro/scuro, responsive)
 js/utils.js           date, testo, CSV, vCard
+js/areas.js           ambiti e linee (SIAVS, ETS, Studio, Personale)
 js/store.js           archivio dati: CRUD, follow-up, statistiche, import/export, dati di esempio
 js/ui.js              icone, finestre modali, moduli, notifiche
 js/forms.js           moduli per contatti, attività, progetti, interazioni

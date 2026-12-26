@@ -155,6 +155,18 @@
    * field: { name, label, type, options:[[value,label]], required, placeholder, full, hint, min }
    * type: text | email | tel | url | date | number | textarea | select | tags | contacts | links */
 
+  function option([v, l], value) {
+    return `<option value="${U.esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${U.esc(l)}</option>`;
+  }
+
+  /** Id scelto in un campo "lookup": null se il testo non corrisponde a nessuna voce. */
+  function lookupValue(f, text, current) {
+    if (!text) return '';
+    const same = f.options.filter(([v, l]) => v && l === text);
+    if (!same.length) return null;
+    return (same.find(([v]) => v === current) || same[0])[0];
+  }
+
   function fieldHtml(f, value) {
     const id = `f-${f.name}`;
     const req = f.required ? 'required' : '';
@@ -165,10 +177,21 @@
         input = `<textarea id="${id}" name="${f.name}" rows="${f.rows || 4}" ${ph} ${req}>${U.esc(value)}</textarea>`;
         break;
       case 'select':
-        input = `<select id="${id}" name="${f.name}" ${req}>${f.options.map(([v, l]) => (
-          `<option value="${U.esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${U.esc(l)}</option>`
-        )).join('')}</select>`;
+        input = `<select id="${id}" name="${f.name}" ${req}>${f.options.map((o) => (Array.isArray(o) ? option(o, value)
+          : `<optgroup label="${U.esc(o.group)}">${o.options.map((x) => option(x, value)).join('')}</optgroup>`)).join('')}</select>`;
         break;
+      case 'checks':
+        input = `<div class="checks" id="${id}" role="group" aria-label="${U.esc(f.label)}">${f.options.map(([v, l]) => `
+          <label class="check-pill"><input type="checkbox" name="${f.name}" value="${U.esc(v)}" ${(value || []).includes(v) ? 'checked' : ''}> ${U.esc(l)}</label>`).join('')}</div>`;
+        break;
+      case 'lookup': {
+        // Un elenco di migliaia di contatti non si scorre: si scrive il nome e si sceglie dai suggerimenti.
+        const cur = f.options.find(([v]) => v && v === value);
+        input = `<input id="${id}" name="${f.name}" type="text" list="${id}-list" value="${U.esc(cur ? cur[1] : '')}" autocomplete="off"
+            placeholder="${U.esc(f.placeholder || 'Scrivi un nome…')}">
+          <datalist id="${id}-list">${f.options.filter(([v]) => v).map(([, l]) => `<option value="${U.esc(l)}">`).join('')}</datalist>`;
+        break;
+      }
       case 'tags':
         input = `<input id="${id}" name="${f.name}" type="text" value="${U.esc((value || []).join(', '))}" ${ph} ${f.list ? `list="${id}-list"` : ''}>
           ${f.list ? `<datalist id="${id}-list">${f.list.map((t) => `<option value="${U.esc(t)}">`).join('')}</datalist>` : ''}`;
@@ -179,9 +202,9 @@
       case 'contacts': {
         const selected = new Set(value || []);
         input = `<div class="picker" data-picker>
-            <input type="search" class="picker-filter" placeholder="Filtra contatti…" aria-label="Filtra contatti">
-            <div class="picker-list">${f.options.length ? f.options.map(([v, l]) => `
-              <label class="picker-item"><input type="checkbox" name="${f.name}" value="${U.esc(v)}" ${selected.has(v) ? 'checked' : ''}> <span>${U.esc(l)}</span></label>`).join('')
+            <input type="search" class="picker-filter" placeholder="Scrivi un nome per aggiungere una persona…" aria-label="Cerca contatti">
+            <div class="picker-list">${f.options.length ? [...f.options].sort((a, b) => selected.has(b[0]) - selected.has(a[0])).map(([v, l]) => `
+              <label class="picker-item" ${f.options.length > 30 && !selected.has(v) ? 'hidden' : ''}><input type="checkbox" name="${f.name}" value="${U.esc(v)}" ${selected.has(v) ? 'checked' : ''}> <span>${U.esc(l)}</span></label>`).join('')
               : '<p class="muted small">Nessun contatto ancora.</p>'}</div>
           </div>`;
         break;
@@ -204,16 +227,17 @@
     }).filter((l) => l.url);
   }
 
-  function readForm(formEl, fields) {
+  function readForm(formEl, fields, values = {}) {
     const out = {};
     for (const f of fields) {
-      if (f.type === 'contacts') {
+      if (f.type === 'contacts' || f.type === 'checks') {
         out[f.name] = [...formEl.querySelectorAll(`input[name="${f.name}"]:checked`)].map((i) => i.value);
         continue;
       }
       const el = formEl.elements[f.name];
       const v = el ? el.value.trim() : '';
       if (f.type === 'tags') out[f.name] = U.parseTags(v);
+      else if (f.type === 'lookup') out[f.name] = lookupValue(f, v, values[f.name]) || '';
       else if (f.type === 'links') out[f.name] = parseLinks(v);
       else if (f.type === 'number') out[f.name] = v === '' ? '' : Number(v);
       else out[f.name] = v;
@@ -239,8 +263,11 @@
 
     m.el.querySelectorAll('[data-picker]').forEach((picker) => {
       picker.querySelector('.picker-filter').addEventListener('input', (e) => {
-        picker.querySelectorAll('.picker-item').forEach((item) => {
-          item.hidden = !U.matches(e.target.value, item.textContent);
+        const items = [...picker.querySelectorAll('.picker-item')];
+        const q = e.target.value.trim();
+        items.forEach((item) => {
+          const on = item.querySelector('input').checked;
+          item.hidden = q ? !U.matches(q, item.textContent) : items.length > 30 && !on;
         });
       });
     });
@@ -254,8 +281,15 @@
         toast(`Compila il campo "${missing[0].label}"`, 'warn');
         return;
       }
+      const unknown = fields.find((f) => f.type === 'lookup' && lookupValue(f, formEl.elements[f.name].value.trim(), values[f.name]) === null);
+      if (unknown) {
+        formEl.elements[unknown.name].closest('.field').classList.add('invalid');
+        formEl.elements[unknown.name].focus();
+        toast(`"${unknown.label}": scegli un nome dai suggerimenti`, 'warn');
+        return;
+      }
       try {
-        if (onSubmit(readForm(formEl, fields)) !== false) m.close();
+        if (onSubmit(readForm(formEl, fields, values)) !== false) m.close();
       } catch (err) {
         console.error(err);
         toast(storageErrorMessage(err), 'error');

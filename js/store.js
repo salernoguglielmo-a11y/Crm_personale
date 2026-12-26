@@ -5,6 +5,7 @@
   'use strict';
 
   const U = (typeof module === 'object' && module.exports) ? require('./utils.js') : root.CRMUtils;
+  const A = (typeof module === 'object' && module.exports) ? require('./areas.js') : root.CRMAreas;
 
   const STORAGE_KEY = 'crm-personale';
   const SCHEMA_VERSION = 1;
@@ -17,7 +18,7 @@
       idea: 'Idea', active: 'Attivo', paused: 'In pausa', done: 'Completato', archived: 'Archiviato',
     },
     category: {
-      cliente: 'Cliente', partner: 'Partner', fornitore: 'Fornitore', collega: 'Collega',
+      cliente: 'Cliente', ente: 'Ente partner', partner: 'Partner', fornitore: 'Fornitore', collega: 'Collega',
       istituzione: 'Istituzione', amico: 'Amici e famiglia', altro: 'Altro',
     },
     interactionType: {
@@ -110,8 +111,10 @@
     }
 
     let lastDates;
+    let areaIndex;
     function persist() {
       lastDates=null;
+      areaIndex=null;
       if (storage) storage.setItem(STORAGE_KEY, JSON.stringify(db));
       listeners.forEach((fn) => fn());
     }
@@ -410,6 +413,7 @@
       }
       const gone = new Set(others.map((o) => o.id));
       merged.tags = U.parseTags(merged.tags);
+      if ([keep, ...others].some((c) => Array.isArray(c.areas))) merged.areas = [...new Set([keep, ...others].flatMap(contactAreas))];
       merged.distinctFrom = (merged.distinctFrom || []).filter((id) => !gone.has(id));
       merged.updatedAt = stamp;
       db.contacts[db.contacts.findIndex((x) => x.id === keepId)] = merged;
@@ -438,6 +442,55 @@
         else if (U.isISODate(c.followUpDate) && c.followUpDate <= item.date) save('contacts', { id: c.id, followUpDate: '' });
       }
       return item;
+    }
+
+    /* ---------- Ambiti (SIAVS, ETS, Studio, Personale) ---------- */
+
+    /** Ambiti dei progetti di ogni contatto e contatti "vivi", ricalcolati solo quando cambiano i dati. */
+    function areaIdx() {
+      if (areaIndex) return areaIndex;
+      const places = new Map(db.projects.map((p) => [p.id, A.placeOf(p)]));
+      const byContact = new Map();
+      const used = new Set();
+      const link = (cid, pid) => {
+        if (!cid) return;
+        used.add(cid);
+        const pl = places.get(pid);
+        if (!pl || !pl.area) return;
+        if (!byContact.has(cid)) byContact.set(cid, new Set());
+        byContact.get(cid).add(pl.area);
+      };
+      db.projects.forEach((p) => p.contactIds.forEach((cid) => link(cid, p.id)));
+      db.tasks.forEach((t) => link(t.contactId, t.projectId));
+      db.interactions.forEach((i) => { if (i.contactId) used.add(i.contactId); });
+      return (areaIndex = { places, byContact, used });
+    }
+
+    function contactAreas(c) { return A.areasOf(c, [...(areaIdx().byContact.get(c.id) || [])]); }
+
+    /** Ambito di un'attività: quello del progetto; senza progetto, quello indicato sull'attività. */
+    function taskPlace(t) {
+      return areaIdx().places.get(t.projectId) || { area: A.AREAS[t.area] ? t.area : '', line: '' };
+    }
+
+    /** L'elemento rientra nell'ambito (e nella linea) scelti? Senza ambito rientra tutto. */
+    function inArea(coll, x, area, line = '') {
+      if (!area) return true;
+      const ok = (pl) => A.within(pl, area, line);
+      const mine = (c) => contactAreas(c).some((a) => A.areasIn(area).includes(a));
+      if (coll === 'projects') return ok(A.placeOf(x));
+      if (coll === 'tasks') return ok(taskPlace(x));
+      if (coll === 'contacts') return mine(x);
+      const pl = areaIdx().places.get(x.projectId);
+      if (pl) return ok(pl);
+      const c = x.contactId && get('contacts', x.contactId);
+      return !!c && mine(c);
+    }
+
+    /** Collegamento importato da LinkedIn e mai usato: nessuna categoria, altro tag, scambio o progetto. */
+    function isLinkedInOnly(c) {
+      return c.tags.length === 1 && c.tags[0].toLowerCase() === 'linkedin' && !c.category && !c.followUpDate
+        && !c.cadenceDays && !Array.isArray(c.areas) && !areaIdx().used.has(c.id);
     }
 
     /* ---------- Query ---------- */
@@ -728,7 +781,7 @@
       findDuplicates, markDistinct, mergeContacts, groupContacts, GROUP_BY, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
       tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
-      isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
+      contactAreas, taskPlace, inArea, isLinkedInOnly, isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
       contactsCSV, reset, replaceAll,
       get meta() { return db.meta; },
     };
@@ -747,9 +800,9 @@
       { id: 'c5', firstName: 'Elena', lastName: 'Ricci', company: '', role: '', email: 'elena.ricci@example.com', phone: '', city: 'Napoli', category: 'amico', tags: [], website: '', linkedin: '', birthday: U.addDays(ref, 3).replace(/^\d{4}/, '1990'), notes: '', followUpDate: '', cadenceDays: 60 },
     ].map((c) => ({ ...base, ...c }));
     const projects = [
-      { id: 'p1', name: 'Nuovo sito istituzionale', description: 'Rifacimento completo del sito: nuova grafica, sezione progetti e area donazioni.', status: 'active', priority: 'high', startDate: d(-20), dueDate: d(25), contactIds: ['c3'], tags: ['comunicazione'], links: [{ label: 'Bozza grafica', url: 'https://example.com/bozza' }, { label: 'Cartella documenti', url: 'https://example.com/drive' }] },
-      { id: 'p2', name: 'Bando formazione 2027', description: 'Candidatura al bando con la Fondazione come partner finanziatore.', status: 'active', priority: 'medium', startDate: d(-5), dueDate: d(40), contactIds: ['c2', 'c1'], tags: ['bandi'], links: [{ label: 'Testo del bando', url: 'https://example.org/bando' }] },
-      { id: 'p3', name: 'Evento di networking primaverile', description: 'Idea: incontro con partner e sponsor in primavera.', status: 'idea', priority: 'low', startDate: '', dueDate: '', contactIds: ['c4'], tags: ['eventi'], links: [] },
+      { id: 'p1', area: 'siavs', line: 'consulenza', name: 'Nuovo sito istituzionale', description: 'Rifacimento completo del sito: nuova grafica, sezione progetti e area donazioni.', status: 'active', priority: 'high', startDate: d(-20), dueDate: d(25), contactIds: ['c3'], tags: ['comunicazione'], links: [{ label: 'Bozza grafica', url: 'https://example.com/bozza' }, { label: 'Cartella documenti', url: 'https://example.com/drive' }] },
+      { id: 'p2', area: 'ets', line: 'associazione', name: 'Bando formazione 2027', description: 'Candidatura al bando con la Fondazione come partner finanziatore.', status: 'active', priority: 'medium', startDate: d(-5), dueDate: d(40), contactIds: ['c2', 'c1'], tags: ['bandi'], links: [{ label: 'Testo del bando', url: 'https://example.org/bando' }] },
+      { id: 'p3', area: 'personale', line: '', name: 'Evento di networking primaverile', description: 'Idea: incontro con partner e sponsor in primavera.', status: 'idea', priority: 'low', startDate: '', dueDate: '', contactIds: ['c4'], tags: ['eventi'], links: [] },
     ].map((p) => ({ ...base, ...p }));
     const tasks = [
       { id: 't1', title: 'Approvare il wireframe della home', notes: '', status: 'doing', priority: 'high', due: d(0), projectId: 'p1', contactId: 'c3' },
