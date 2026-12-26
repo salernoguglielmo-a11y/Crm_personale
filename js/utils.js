@@ -231,10 +231,26 @@
     }).filter((c) => c.firstName || c.lastName || c.company || c.email || c.phone);
   }
 
+  /** Importo scritto all'italiana: "10.000", "1.234,50", "8950 €". '' se vuoto, null se non è un importo valido. */
+  function parseAmount(text) {
+    let s = String(text ?? '').replace(/€|euro|\s/gi, '');
+    if (!s) return '';
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s = s.replace(/\./g, '');
+    s = s.replace(',', '.');
+    return /^\d+(\.\d+)?$/.test(s) ? Math.round(Number(s) * 100) / 100 : null;
+  }
+
+  /** 17900 -> "17.900"; '' se non c'è un valore. */
+  function fmtAmount(n) {
+    if (n === '' || n == null || Number.isNaN(Number(n))) return '';
+    const [int, dec] = String(Math.round(Number(n) * 100) / 100).split('.');
+    return int.replace(/\B(?=(\d{3})+$)/g, '.') + (dec ? `,${dec.padEnd(2, '0')}` : '');
+  }
+
   const U = {
     uid, esc, toISO, today, isISODate, parseISO, addDays, daysBetween, fmtDate, fmtLongDate,
     monthLabel, relDate, nextAnniversary, norm, matches, parseTags, initials, hue, safeUrl,
-    toCSV, parseCSV, parseVCards, normalizeBirthday,
+    toCSV, parseCSV, parseVCards, normalizeBirthday, parseAmount, fmtAmount,
   };
 
   if (typeof module === 'object' && module.exports) module.exports = U;

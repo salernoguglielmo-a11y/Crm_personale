@@ -904,7 +904,12 @@ body:has(.bulk-bar) .view { padding-bottom: 120px; }
 .deal>a{color:var(--text)}
 .deal p{margin:0;font-size:.88rem}
 .deal .area-pill{white-space:normal}
-.deal-value{font-weight:650}
+.deal-set{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;width:100%}
+.deal-set .full{grid-column:1/-1}
+.deal-set label{display:grid;gap:3px;font-size:.78rem;color:var(--text-2)}
+.deal-set input,.deal-set select{width:100%;min-width:0;padding:7px 9px;font-size:.92rem;color:var(--text)}
+.deal-set [data-deal=amount]{font-weight:650}
+.project-hero .deal-set{max-width:440px;margin:10px 0}
 .deal-next{color:var(--text-2)}
 
 .checks{display:flex;gap:8px;flex-wrap:wrap}

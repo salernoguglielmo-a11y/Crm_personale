@@ -209,6 +209,9 @@
           </div>`;
         break;
       }
+      case 'money':
+        input = `<input id="${id}" name="${f.name}" type="text" inputmode="decimal" autocomplete="off" value="${U.esc(U.fmtAmount(value))}" ${ph} ${req}>`;
+        break;
       default:
         input = `<input id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${U.esc(value)}" ${ph} ${req} ${f.min != null ? `min="${f.min}"` : ''}>`;
     }
@@ -239,6 +242,7 @@
       if (f.type === 'tags') out[f.name] = U.parseTags(v);
       else if (f.type === 'lookup') out[f.name] = lookupValue(f, v, values[f.name]) || '';
       else if (f.type === 'links') out[f.name] = parseLinks(v);
+      else if (f.type === 'money') out[f.name] = U.parseAmount(v);
       else if (f.type === 'number') out[f.name] = v === '' ? '' : Number(v);
       else out[f.name] = v;
     }
