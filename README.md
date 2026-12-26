@@ -40,7 +40,8 @@ La barra in alto filtra tutte le pagine. La consulenza è un'unica area di lavor
 - Un **progetto** sta in un solo ambito. Finché non è indicato si ricava dai tag (es. "SIAVS", "APS ETS", "Pro bono").
 - Un'**attività** eredita l'ambito del progetto.
 - Un **contatto** può stare in più ambiti: quelli indicati nella scheda più quelli dei suoi progetti. Per l'ETS si distinguono Donor, candidati, enti partner e organi.
-- Un'**opportunità** resta nella sua pagina fino alla fase "Incarico", poi compare tra i progetti.
+- Un'**opportunità** è un lavoro ancora da vincere: ha fase, valore e probabilità, modificabili sulla scheda, e nessuno stato "attivo". Quando è vinta passa tra i progetti, con il valore dell'incarico.
+- Un **progetto** è un lavoro acquisito o deciso. Se non lo è ancora, dalla scheda si può spostare tra le opportunità.
 - I collegamenti importati da LinkedIn e mai usati stanno sotto "Solo LinkedIn"; la ricerca li trova comunque.
 
 Ambiti, linee e tag riconosciuti si modificano in `js/areas.js`.

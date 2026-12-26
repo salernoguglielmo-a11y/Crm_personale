@@ -82,13 +82,17 @@
     current = r;
     const scroll = window.scrollY;
     const focusedFilter = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
+    // Un aggiornamento da un altro dispositivo non deve cancellare un valore che stai scrivendo.
+    const typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.deal ? document.activeElement : null;
     if (changed && r.page !== 'contacts') state.contacts.selected.clear();
     scopeBar.innerHTML = V.scopeBar(r.page, r.id);
     view.innerHTML = renderPage(r);
     markIndeterminate(view);
     document.title = `${pageTitle(r)} · CRM Personale`;
+    const open = r.page === 'projects' && r.id && store.get('projects', r.id);
+    const nav = open && root.CRMAreas.isDeal(open) ? 'opportunita' : r.nav;
     document.querySelectorAll('[data-nav]').forEach((a) => {
-      const on = a.dataset.nav === r.nav;
+      const on = a.dataset.nav === nav;
       a.classList.toggle('active', on);
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -102,6 +106,10 @@
     }
     if (keepScroll && !changed) window.scrollTo(0, scroll);
     else window.scrollTo(0, 0);
+    if (typing && !changed) {
+      const el = view.querySelector(`[data-deal="${typing.dataset.deal}"][data-id="${CSS.escape(typing.dataset.id)}"]`);
+      if (el) { el.value = typing.value; el.focus(); }
+    }
     if (focusedFilter) {
       const el = view.querySelector(`[data-filter="${focusedFilter}"]`);
       if (el) el.focus();
@@ -124,9 +132,11 @@
   }
 
   window.addEventListener('hashchange', () => { closeSearch(); UI.closeAll(); render(false); });
+  // Un valore scritto direttamente sulla scheda non ridisegna la pagina: il cursore passa libero al campo successivo.
+  let inPlace = false;
   store.subscribe(() => {
     CRM.network.invalidate();
-    render(true);
+    if (!inPlace) render(true);
     sync.onLocalChange();
   });
 
@@ -226,6 +236,11 @@
     },
     'new-project': (el) => F.project(null, el.dataset.area ? { place: el.dataset.area } : {}),
     'edit-project': (el) => F.project(el.dataset.id),
+    'to-deal': (el) => {
+      const p = store.get('projects', el.dataset.id);
+      const { undo } = store.undoable(() => store.save('projects', { id: p.id, ...CRM.network.stagePatch('Primo incontro'), probability: '' }));
+      F.offerUndo('Ora è tra le opportunità', undo);
+    },
     'log-interaction': (el) => {
       const { contactId, projectId } = ctx(el);
       const defaults = { contactId, projectId };
@@ -422,6 +437,34 @@
       store.save('projects', { id: el.dataset.id, status: el.value });
       UI.toast(`Stato: ${store.LABELS.projectStatus[el.value]}`);
     }
+    if (el.dataset.change === 'deal-stage') {
+      const { undo } = store.undoable(() => store.save('projects', { id: el.dataset.id, ...CRM.network.stagePatch(el.value) }));
+      F.offerUndo(el.value === 'Incarico' ? 'Opportunità vinta: ora è tra i progetti' : el.value === 'Persa' ? 'Opportunità persa' : `Fase: ${el.value}`, undo);
+    }
+  });
+
+  // Valore e probabilità di un'opportunità: si salvano uscendo dal campo o con Invio.
+  view.addEventListener('focusout', (e) => {
+    const el = e.target;
+    const field = el.dataset && el.dataset.deal;
+    const p = field && store.get('projects', el.dataset.id);
+    if (!p) return;
+    const show = (v) => (field === 'amount' ? U.fmtAmount(v) : v ?? '');
+    const v = U.parseAmount(el.value.replace('%', ''));
+    if (v === null || (field === 'probability' && v > 100)) {
+      UI.toast(field === 'amount' ? 'Scrivi il valore in cifre, ad esempio 8.950' : 'La probabilità va da 0 a 100', 'warn');
+      el.value = show(p[field]);
+      return;
+    }
+    el.value = show(v);
+    if (String(v) === String(p[field] ?? '')) return;
+    inPlace = true;
+    try { store.save('projects', { id: p.id, [field]: v }); } finally { inPlace = false; }
+    const totals = view.querySelector('[data-deal-totals]');
+    if (totals) totals.textContent = CRM.network.dealTotals();
+  });
+  view.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.dataset && e.target.dataset.deal) { e.preventDefault(); e.target.blur(); }
   });
 
   // Aggiunta rapida di attività (pagine di progetto e contatto).

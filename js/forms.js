@@ -184,8 +184,10 @@
     const fields = [
       { name: 'name', label: deal ? 'Nome opportunità' : 'Nome del progetto', required: true, full: true },
       { name: 'place', label: 'Ambito', type: 'select', required: true, full: true, options: [['', 'Scegli dove rientra…'], ...options] },
-      ...(values.stage ? CRM.network.dealFields(values) : []),
-      { name: 'status', label: 'Stato', type: 'select', options: entries(s.LABELS.projectStatus) },
+      ...(deal ? CRM.network.dealFields() : [
+        { name: 'status', label: 'Stato', type: 'select', options: entries(s.LABELS.projectStatus) },
+        ...(A.AREAS[A.fromKey(key).area]?.deals || base.amount ? [{ name: 'amount', label: 'Valore dell\'incarico (€)', type: 'money', placeholder: 'Facoltativo' }] : []),
+      ]),
       { name: 'priority', label: 'Priorità', type: 'select', options: entries(s.LABELS.priority) },
       { name: 'startDate', label: 'Inizio', type: 'date' },
       { name: 'dueDate', label: 'Scadenza', type: 'date' },
@@ -201,16 +203,13 @@
       submitLabel: existing ? 'Salva' : deal ? 'Crea opportunità' : 'Crea progetto',
       onSubmit({ place, ...v }) {
         Object.assign(v, A.fromKey(place));
-        if(v.stage){
-          if(v.amount<0||v.probability<0||v.probability>100){UI.toast('Verifica importo e probabilità (0–100%)','warn');return false}
-          if(v.stage==='Incarico')v.probability=100;
-          if(v.stage==='Persa'){v.probability=0;v.status='archived'}
-          else if(existing?.stage==='Persa'&&v.status==='archived')v.status='active';
-        }
+        if (v.amount === null) { UI.toast('Scrivi il valore in cifre, ad esempio 8.950', 'warn'); return false; }
+        if (v.probability < 0 || v.probability > 100) { UI.toast('La probabilità va da 0 a 100', 'warn'); return false; }
+        if (deal) Object.assign(v, CRM.network.stagePatch(v.stage));
         const item = s.save('projects', { ...v, id: existing ? existing.id : undefined });
         const won = v.stage === 'Incarico' && (!existing || existing.stage !== 'Incarico');
-        UI.toast(won ? 'Incarico acquisito: ora è tra i progetti' : A.isDeal(item) ? 'Opportunità salvata' : existing ? 'Progetto aggiornato' : 'Progetto creato');
-        if (!existing && !v.stage) location.hash = `#/progetti/${item.id}`;
+        UI.toast(won ? 'Opportunità vinta: ora è tra i progetti' : A.isDeal(item) ? 'Opportunità salvata' : existing ? 'Progetto aggiornato' : 'Progetto creato');
+        if (!existing && !deal) location.hash = `#/progetti/${item.id}`;
       },
       onDelete: existing ? () => deleteProject(existing.id) : null,
     });

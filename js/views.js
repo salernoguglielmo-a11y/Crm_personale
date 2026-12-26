@@ -842,7 +842,7 @@
       const st = state.projects;
       return `
         <div class="page-head">
-          <div><h1>Progetti</h1><p class="muted">${plural(activeProjects().filter((p) => inScope('projects', p)).length, 'attivo', 'attivi')}</p></div>
+          <div><h1>Progetti</h1><p class="muted">Lavori acquisiti o decisi, da portare a termine.</p><p class="muted">${plural(activeProjects().filter((p) => inScope('projects', p)).length, 'attivo', 'attivi')}</p></div>
           <div class="actions"><button type="button" class="btn primary" data-action="new-project">${icon('plus')} Nuovo progetto</button></div>
         </div>
         <div class="filters">
@@ -937,6 +937,7 @@
     const journal = s.interactionsFor({ projectId: id });
     const order = ['doing', 'todo', 'waiting'];
     const done = tasks.filter((t) => t.status === 'done');
+    const deal = A.isDeal(p);
 
     return `
       <a class="back" href="${A.isDeal(p) ? '#/opportunita' : '#/progetti'}">${icon('back')} ${A.isDeal(p) ? 'Opportunità' : 'Progetti'}</a>
@@ -945,7 +946,8 @@
           <div>
             <p class="place-line">${areaPill(A.placeOf(p), { withLine: true }) || `<button type="button" class="link" data-action="edit-project" data-id="${p.id}">Scegli l'ambito</button>`}</p>
             <h1>${esc(p.name)}</h1>
-            ${p.stage?`<p>${esc([p.stage, p.service, `${p.amount || 0} €`].filter(Boolean).join(' · '))}</p><p>${esc(p.nextAction||'')} ${p.referrer?' · Segnalatore '+esc(p.referrer):''}</p>`:''}
+            ${deal ? `${CRM.network.dealControls(p)}<p>${p.nextAction ? `<strong>Prossima azione:</strong> ${esc(p.nextAction)}` : ''}${[p.service, p.referrer && `Segnalatore ${p.referrer}`].filter(Boolean).map((x) => ` · ${esc(x)}`).join('')}</p>`
+              : Number(p.amount) ? `<p>Valore dell'incarico: <strong>${U.fmtAmount(p.amount)} €</strong></p>` : ''}
             <div class="meta">
               ${priorityTag(p.priority)}
               ${p.startDate ? `<span class="muted small">Dal ${esc(U.fmtDate(p.startDate))}</span>` : ''}
@@ -954,14 +956,14 @@
             </div>
           </div>
           <div class="profile-actions">
-            <select class="status-select" data-change="project-status" data-id="${p.id}" aria-label="Stato del progetto">
+            ${deal ? '' : `<select class="status-select" data-change="project-status" data-id="${p.id}" aria-label="Stato del progetto">
               ${Object.entries(L().projectStatus).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
-            </select>
+            </select>${A.AREAS[A.placeOf(p).area]?.deals ? `<button type="button" class="btn ghost" data-action="to-deal" data-id="${p.id}" title="Il lavoro non è ancora acquisito">Sposta tra le opportunità</button>` : ''}`}
             <button type="button" class="btn" data-action="edit-project" data-id="${p.id}">${icon('edit')} Modifica</button>
-            <button type="button" class="btn danger-ghost" data-action="delete-project" data-id="${p.id}" title="Elimina il progetto (potrai annullare)">${icon('trash')}<span class="hide-sm">Elimina</span></button>
+            <button type="button" class="btn danger-ghost" data-action="delete-project" data-id="${p.id}" title="Elimina (potrai annullare)">${icon('trash')}<span class="hide-sm">Elimina</span></button>
           </div>
         </div>
-        ${progress(stats.progress, `${stats.progress}%`)}
+        ${deal ? '' : progress(stats.progress, `${stats.progress}%`)}
         <div class="ph-stats">
           <span><strong>${stats.open}</strong> aperte</span>
           <span><strong>${stats.done}</strong> completate</span>
@@ -982,7 +984,7 @@
             ${done.length ? `<details class="done-group"><summary>Completate (${done.length})</summary>${taskList(done, { showProject: false })}</details>` : ''}
           </section>
           <section class="card">
-            ${cardHead('Diario del progetto', `<button type="button" class="btn small" data-action="log-interaction" data-project="${p.id}">${icon('plus')} Nuova voce</button>`)}
+            ${cardHead(deal ? 'Diario' : 'Diario del progetto', `<button type="button" class="btn small" data-action="log-interaction" data-project="${p.id}">${icon('plus')} Nuova voce</button>`)}
             ${journal.length ? timeline(journal, { showProject: false }) : '<p class="empty-line">Annota decisioni, riunioni e aggiornamenti: avrai la storia del progetto sempre a portata di mano.</p>'}
           </section>
         </div>

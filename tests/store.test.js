@@ -287,3 +287,8 @@ test('raggruppa i contatti per categoria, azienda, tag e follow-up', () => {
   assert.deepEqual(labels('recency'), ['Negli ultimi 30 giorni:1', 'Oltre 6 mesi fa:1', 'Mai contattati:2']);
   assert.deepEqual(labels(''), [':4'], 'senza raggruppamento un solo gruppo');
 });
+
+test('importi scritti all\'italiana', () => {
+  for (const [text, n] of [['10.000', 10000], ['8950', 8950], ['17.900 €', 17900], ['1.234,50', 1234.5], ['1.250.000', 1250000], ['12,5', 12.5], ['0', 0], ['', ''], ['circa 5', null], ['-3', null], ['1.2.3', null]]) assert.equal(U.parseAmount(text), n, text);
+  for (const [n, text] of [[17900, '17.900'], [950, '950'], [1234.5, '1.234,50'], [1250000, '1.250.000'], ['', ''], [undefined, ''], [0, '0']]) assert.equal(U.fmtAmount(n), text);
+});
