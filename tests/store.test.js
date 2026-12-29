@@ -292,3 +292,20 @@ test('importi scritti all\'italiana', () => {
   for (const [text, n] of [['10.000', 10000], ['8950', 8950], ['17.900 €', 17900], ['1.234,50', 1234.5], ['1.250.000', 1250000], ['12,5', 12.5], ['0', 0], ['', ''], ['circa 5', null], ['-3', null], ['1.2.3', null]]) assert.equal(U.parseAmount(text), n, text);
   for (const [n, text] of [[17900, '17.900'], [950, '950'], [1234.5, '1.234,50'], [1250000, '1.250.000'], ['', ''], [undefined, ''], [0, '0']]) assert.equal(U.fmtAmount(n), text);
 });
+
+test('progetti fermi, attese e ordine della ricerca', () => {
+  const s = createStore(null);
+  const old = '2026-11-01T10:00:00.000Z';
+  s.replaceAll({ contacts: [{ id: 'l', firstName: 'Ada', lastName: 'Zeta', tags: ['LinkedIn'] }, { id: 'n', firstName: 'Bruno', lastName: 'Alfa', tags: ['x'], notes: 'amico di Ada' }, { id: 'a', firstName: 'Ada', lastName: 'Verdi', tags: ['x'] }],
+    projects: ['p1', 'p2', 'p3', 'p4'].map((id) => ({ id, name: id, status: 'active', contactIds: [], createdAt: old })),
+    tasks: [{ id: 't2', title: 'x', status: 'todo', projectId: 'p2', createdAt: old, due: '2026-11-05' }, { id: 't3', title: 'x', status: 'todo', projectId: 'p3', createdAt: old, due: '2026-12-31' },
+      { id: 't4', title: 'x', status: 'waiting', projectId: 'p4', contactId: 'a', createdAt: old }],
+    interactions: [{ id: 'i', type: 'email', date: '2026-12-20', contactId: 'a', projectId: 'p4', summary: 'Ada scrive' }] });
+  const pulse = (id) => s.projectPulse(s.get('projects', id), '2026-12-29').blocked;
+  assert.equal(pulse('p1'), 'step'); // niente in programma
+  assert.equal(pulse('p2'), 'still'); // scadenza passata e nessun movimento
+  assert.equal(pulse('p3'), ''); // c'è una scadenza davanti
+  assert.equal(pulse('p4'), ''); // sentito da poco
+  assert.deepEqual(s.search('ada').contacts.map((c) => c.id), ['a', 'l', 'n']);
+  assert.equal(s.search('scrive').interactions.length, 1);
+});

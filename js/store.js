@@ -572,6 +572,26 @@
       };
     }
 
+    /** Un progetto si muove quando si registra qualcosa, si aggiunge o si completa un'attività: cambiare una data non conta.
+     *  blocked: 'step' = non c'è niente da fare in programma, 'still' = fermo da due settimane senza scadenze davanti. */
+    function projectPulse(p, ref = U.today()) {
+      const day = (iso) => (iso ? U.toISO(new Date(iso)) : '');
+      const tasks = tasksFor({ projectId: p.id });
+      const open = tasks.filter((t) => t.status !== 'done');
+      const last = [day(p.createdAt), ...tasks.flatMap((t) => [day(t.createdAt), day(t.completedAt)]),
+        ...db.interactions.filter((i) => i.projectId === p.id && i.date <= ref).map((i) => i.date)].sort().pop() || ref;
+      const still = Math.max(0, U.daysBetween(last, ref));
+      const ahead = open.some((t) => t.due && t.due >= ref) || (p.dueDate && p.dueDate >= ref);
+      return { last, still, open: open.length, blocked: !open.length ? 'step' : still >= 14 && !ahead ? 'still' : '' };
+    }
+
+    /** Da quando si aspetta: dalla creazione dell'attività o dall'ultimo scambio con quella persona, se più recente. */
+    function waitingSince(t) {
+      const created = t.createdAt ? U.toISO(new Date(t.createdAt)) : U.today();
+      const last = t.contactId ? lastInteractionDate(t.contactId) || '' : '';
+      return last > created && last <= U.today() ? last : created;
+    }
+
     function projectsOfContact(contactId) {
       return db.projects.filter((p) => p.contactIds.includes(contactId)
         || db.tasks.some((t) => t.projectId === p.id && t.contactId === contactId));
@@ -592,13 +612,21 @@
       return [...set.values()].sort((a, b) => a.localeCompare(b, 'it'));
     }
 
+    /** Prima chi ha la parola nel nome, poi chi ce l'ha altrove; i collegamenti solo LinkedIn restano in fondo. */
     function search(query, limit = 6) {
-      if (!U.norm(query)) return { contacts: [], projects: [], tasks: [] };
+      if (!U.norm(query)) return { contacts: [], projects: [], tasks: [], interactions: [] };
+      const words = U.norm(query).split(/\s+/);
+      const rank = (c) => {
+        const name = U.norm(contactName(c)).split(/\s+/);
+        return (words.every((w) => name.some((n) => n.startsWith(w))) ? 0 : 2) + (isLinkedInOnly(c) ? 1 : 0);
+      };
+      const found = db.contacts.filter((c) => U.matches(query, contactName(c), c.company, c.role, c.email, c.phone, c.city, c.tags, c.notes));
+      const closed = (x) => ['done', 'archived'].includes(x.status);
       return {
-        contacts: sortContacts(db.contacts.filter((c) => U.matches(query, contactName(c), c.company,
-          c.role, c.email, c.phone, c.city, c.tags, c.notes))).slice(0, limit),
-        projects: db.projects.filter((p) => U.matches(query, p.name, p.description, p.tags)).slice(0, limit),
-        tasks: db.tasks.filter((t) => U.matches(query, t.title, t.notes)).sort(compareTasks).slice(0, limit),
+        contacts: sortContacts(found).map((c) => [rank(c), c]).sort((a, b) => a[0] - b[0]).map(([, c]) => c).slice(0, limit),
+        projects: db.projects.filter((p) => U.matches(query, p.name, p.description, p.tags)).sort((a, b) => closed(a) - closed(b)).slice(0, limit),
+        tasks: db.tasks.filter((t) => U.matches(query, t.title, t.notes)).sort((a, b) => closed(a) - closed(b) || compareTasks(a, b)).slice(0, limit),
+        interactions: interactionsFor().filter((i) => U.matches(query, i.summary)).slice(0, 3),
       };
     }
 
@@ -780,7 +808,7 @@
       LABELS, subscribe, all, get, save, remove, removeMany, updateMany, undoable, restore, removalImpact,
       findDuplicates, markDistinct, mergeContacts, groupContacts, GROUP_BY, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
-      tasksFor, compareTasks, projectStats, projectsOfContact, upcomingBirthdays, allTags, search,
+      tasksFor, compareTasks, projectStats, projectPulse, waitingSince, projectsOfContact, upcomingBirthdays, allTags, search,
       contactAreas, taskPlace, inArea, isLinkedInOnly, isEmpty, counts, exportJSON, markBackup, importJSON, importContacts, contactsFromCSV,
       contactsCSV, reset, replaceAll,
       get meta() { return db.meta; },

@@ -3,7 +3,7 @@
 const C=window.CRM,U=window.CRMUtils,UI=window.CRMUI,E=U.esc,N=U.norm,S=()=>C.store;
 const A=window.CRMAreas,scope=()=>C.viewState.scope,inScope=(k,x)=>S().inArea(k,x,scope().area,scope().line);
 const contacts=()=>S().all('contacts'), deals=()=>S().all('projects').filter(p=>p.stage&&inScope('projects',p));
-const money=n=>Number(n||0).toLocaleString('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:0});
+const money=n=>Number(n||0).toLocaleString('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:0,useGrouping:'always'});
 const stages=['Da contattare','Primo incontro','Proposta','Negoziazione','Incarico','Persa'];
 const sectors={'Legale':/avvocat|legal|lawyer|counsel|law firm|lexia|studio legale/,'Compliance':/compliance|antiriciclaggio|\baml\b|privacy|\b231\b/,'Finanza':/banc[ao]|bank|finanz|financ|invest|venture capital|fintech|commercialista/,'Tecnologia':/software|technology|tecnolog|cyber|digital|\bai\b|developer|\bict\b/,'Istituzioni':/ministero|comune di|ambasciata|embassy|pubblica amministrazione|presidenza del consiglio/,'Terzo settore':/fondazione|associazione|\bets\b|onlus|\baps\b/,'Università':/universit|professor|ricercat|politecnico/,'Energia':/energy|energia|rinnovabil/,'Marketing':/marketing|comunicazione|communication/,'Risorse umane':/recruit|talent acquisition|human resources|\bhr\b/,'Sanità':/ospedale|pharma|medico|healthcare/};
 const levels={'Founder':/founder|fondator|cofondatrice/,'Partner':/\bpartner\b(?!ship)/,'Direzione':/\bc(e|t|o|f|i|l|m)o\b|director|direttor|president|amministratore|head of/,'Manager':/manager|responsabile/,'Senior':/senior|\bsr\b/,'Junior':/junior|intern\b|trainee|praticante|stagista/};
@@ -76,16 +76,20 @@ function dealControls(p){
  return `<div class="deal-set">${inp('amount','Valore (€)',U.fmtAmount(p.amount),'Da stimare')}${inp('probability','Probabilità (%)',p.probability??'','–')}
  <label class="full">Fase<select data-change="deal-stage" data-id="${id}">${stages.map(k=>`<option value="${k}" ${stageOf(p)===k?'selected':''}>${stageLabel(k)}</option>`).join('')}</select></label></div>`;
 }
+const laneTotal=stage=>{const v=total(openDeals().filter(p=>stageOf(p)===stage));return v?money(v):''};
+/** Scheda compatta: si trascina da una fase all'altra, valore e probabilità si scrivono sul posto. */
 function dealCard(p){
- const people=p.contactIds.map(id=>S().get('contacts',id)).filter(Boolean);
- return `<article class="deal"><a href="#/progetti/${E(p.id)}"><strong>${E(p.name)}</strong></a>${C.views.areaPill(A.placeOf(p),{withLine:true})}
- ${dealControls(p)}
- ${p.nextAction?`<p class="deal-next">${E(p.nextAction)}</p>`:''}${people.length?`<div class="meta">${people.map(c=>`<a class="chip chip-project" href="#/contatti/${E(c.id)}" data-preview="${E(c.id)}">${E(S().contactName(c))}</a>`).join('')}</div>`:''}
- <button class="btn small" data-action="edit-project" data-id="${E(p.id)}">Modifica</button></article>`;
+ const id=E(p.id),people=p.contactIds.map(x=>S().get('contacts',x)).filter(Boolean),pulse=S().projectPulse(p);
+ const inp=(field,label,value,ph)=>`<input type="text" inputmode="decimal" autocomplete="off" data-deal="${field}" data-id="${id}" value="${E(value)}" placeholder="${ph}" aria-label="${label}, ${E(p.name)}">`;
+ return `<article class="deal area-${A.placeOf(p).area}" draggable="true" data-drag-deal="${id}"><a class="deal-name" href="#/progetti/${id}">${E(p.name)}</a>
+ ${p.nextAction?`<p class="deal-next">${E(p.nextAction)}</p>`:'<p class="deal-next is-none">Nessuna prossima azione</p>'}
+ <div class="deal-nums"><label class="deal-amount">${inp('amount','Valore in euro',U.fmtAmount(p.amount),'Da stimare')}<span>€</span></label><label class="deal-prob">${inp('probability','Probabilità',p.probability??'','% ?')}<span>%</span></label></div>
+ <div class="deal-foot">${people[0]?`<a href="#/contatti/${E(people[0].id)}" data-preview="${E(people[0].id)}">${E(S().contactName(people[0]))}${people.length>1?` +${people.length-1}`:''}</a>`:'<span></span>'}${pulse.still>=14?`<span class="since is-long">ferma da ${pulse.still} g</span>`:''}
+ <select data-change="deal-stage" data-id="${id}" aria-label="Fase di ${E(p.name)}" title="Cambia fase">${stages.map(k=>`<option value="${k}" ${stageOf(p)===k?'selected':''}>${stageLabel(k)}</option>`).join('')}</select></div></article>`;
 }
 function dealTotals(){
  const op=openDeals(),empty=op.filter(p=>!Number(p.amount)).length;
- return `${op.length} apert${op.length===1?'a':'e'} · valore ${money(total(op))} · ponderato ${money(total(op,true))}${empty?` · ${empty} da stimare`:''}`;
+ return `${op.length} apert${op.length===1?'a':'e'} per ${money(total(op))}, ${money(total(op,true))} pesati sulla probabilità${empty?`. ${empty} ancora da stimare`:''}`;
 }
 function pipeline(){
  const ar=A.CLUSTERS[scope().area];
@@ -93,9 +97,10 @@ function pipeline(){
  const op=openDeals(),by=(a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999');
  const closed=stage=>deals().filter(p=>p.stage===stage).sort(by);
  const done=['Incarico','Persa'].map(stage=>[stage,closed(stage)]).filter(x=>x[1].length);
- return `<div class="page-head"><div><h1>Opportunità</h1><p class="muted">Lavori ancora da vincere. Quando ne vinci uno, passa ai progetti.</p><p class="muted" data-deal-totals>${dealTotals()}</p></div><button class="btn primary" data-action="new-deal">+ Nuova opportunità</button></div>
+ return `<div class="page-head"><div><h1>Opportunità</h1><p class="muted" data-deal-totals title="Lavori ancora da vincere. Quando ne vinci uno, passa ai progetti.">${dealTotals()}</p></div><button class="btn primary" data-action="new-deal">${UI.icon('plus')} Nuova opportunità</button></div>
  <div class="lanes">${stages.slice(0,-2).map(stage=>{const ps=op.filter(p=>stageOf(p)===stage).sort(by);
- return `<section class="lane"><header><strong>${stage}</strong> <span class="count">${ps.length}</span></header>${ps.map(dealCard).join('')||'<p class="empty-line">Nessuna</p>'}</section>`}).join('')}</div>
+ return `<section class="lane" data-drop-stage="${stage}"><header><h2>${stage}</h2><span class="n">${ps.length}</span><span class="lane-total" data-lane-total="${stage}">${laneTotal(stage)}</span></header>${ps.map(dealCard).join('')||'<p class="empty-line">Trascina qui un\'opportunità</p>'}</section>`}).join('')}
+ <div class="lane-exits"><div data-drop-stage="Incarico">Vinta</div><div data-drop-stage="Persa">Persa</div></div></div>
  ${done.map(([stage,ps])=>`<details class="card done-group"><summary>${stage==='Incarico'?'Vinte, ora tra i progetti':'Perse'} (${ps.length})</summary>${projectLinks(ps)}</details>`).join('')}`;
 }
 function preview(c){
@@ -169,5 +174,5 @@ async function importLinkedIn(file){
  if(await UI.confirm(msg,{title:'Importazione LinkedIn',okLabel:'Importa'})){const r=S().importContacts(items);UI.toast(`${r.added} importati · ${r.skipped} ulteriori duplicati`);location.hash='#/contatti'}
  return true;
 }
-C.network={dealSummary,filters,fields,match,pager,companies,pipeline,dealFields,dealControls,dealTotals,stagePatch,importLinkedIn,duplicates(){watch();return dups??=S().findDuplicates()},invalidate(){dups=null;cache=new WeakMap()}};
+C.network={dealSummary,filters,fields,match,pager,companies,pipeline,dealFields,dealControls,dealTotals,laneTotal,stagePatch,importLinkedIn,duplicates(){watch();return dups??=S().findDuplicates()},invalidate(){dups=null;cache=new WeakMap()}};
 })();

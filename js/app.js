@@ -37,6 +37,8 @@
 
   const view = document.getElementById('view');
   const scopeBar = document.getElementById('scope-bar');
+  const lineBar = document.getElementById('line-bar');
+  const phone = matchMedia('(max-width: 860px)');
   let current = { page: 'dashboard', id: null };
 
   const ROUTES = {
@@ -85,7 +87,8 @@
     // Un aggiornamento da un altro dispositivo non deve cancellare un valore che stai scrivendo.
     const typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.deal ? document.activeElement : null;
     if (changed && r.page !== 'contacts') state.contacts.selected.clear();
-    scopeBar.innerHTML = V.scopeBar(r.page, r.id);
+    scopeBar.innerHTML = V.scopeBar(r.page);
+    lineBar.innerHTML = V.lineBar(r.page, r.id);
     view.innerHTML = renderPage(r);
     markIndeterminate(view);
     document.title = `${pageTitle(r)} · CRM Personale`;
@@ -231,9 +234,38 @@
       const t = store.get('tasks', el.dataset.id);
       if (!t) return;
       const done = t.status !== 'done';
-      store.save('tasks', { id: t.id, status: done ? 'done' : 'todo' });
-      if (done) UI.toast('Attività completata');
+      const { undo } = store.undoable(() => store.save('tasks', { id: t.id, status: done ? 'done' : 'todo' }));
+      if (!done) return;
+      const p = t.projectId && store.get('projects', t.projectId);
+      // Completata l'ultima attività, il progetto resterebbe senza un prossimo passo: è il momento di scriverlo.
+      if (p && p.status === 'active' && !store.tasksFor({ projectId: p.id, open: true }).length) {
+        UI.toast(`Fatto. Era l'ultima di "${p.name}"`, 'ok', { action: { label: 'Prossimo passo', run: () => F.task(null, { projectId: p.id }) } });
+      } else F.offerUndo('Attività completata', undo);
     },
+    when: (el) => CRM.home.openWhen(el),
+    plan: () => CRM.home.plan(),
+    nudge: (el) => CRM.home.nudge(el.dataset.id),
+    'adopt-step': (el) => CRM.home.adoptStep(el.dataset.id),
+    week: (el) => {
+      const dir = Number(el.dataset.dir);
+      CRM.home.state.week = dir ? Math.max(0, CRM.home.state.week + dir) : 0;
+      CRM.home.state.day = '';
+      render(true);
+      const again = view.querySelector(`[data-action="week"][data-dir="${dir}"]:not(:disabled)`);
+      if (again) again.focus({ preventScroll: true });
+    },
+    'pick-day': (el) => {
+      if (!phone.matches) { F.task(null, { due: el.dataset.day }); return; }
+      CRM.home.state.day = el.dataset.day;
+      render(true);
+    },
+    'home-tab': (el) => {
+      Object.assign(CRM.home.state, { tab: el.dataset.tab, all: false });
+      render(true);
+      const again = document.getElementById(`tab-${el.dataset.tab}`);
+      if (again) again.focus({ preventScroll: true });
+    },
+    'home-all': () => { CRM.home.state.all = !CRM.home.state.all; render(true); },
     'new-project': (el) => F.project(null, el.dataset.area ? { place: el.dataset.area } : {}),
     'edit-project': (el) => F.project(el.dataset.id),
     'to-deal': (el) => {
@@ -437,10 +469,7 @@
       store.save('projects', { id: el.dataset.id, status: el.value });
       UI.toast(`Stato: ${store.LABELS.projectStatus[el.value]}`);
     }
-    if (el.dataset.change === 'deal-stage') {
-      const { undo } = store.undoable(() => store.save('projects', { id: el.dataset.id, ...CRM.network.stagePatch(el.value) }));
-      F.offerUndo(el.value === 'Incarico' ? 'Opportunità vinta: ora è tra i progetti' : el.value === 'Persa' ? 'Opportunità persa' : `Fase: ${el.value}`, undo);
-    }
+    if (el.dataset.change === 'deal-stage') moveDeal(el.dataset.id, el.value);
   });
 
   // Valore e probabilità di un'opportunità: si salvano uscendo dal campo o con Invio.
@@ -462,6 +491,7 @@
     try { store.save('projects', { id: p.id, [field]: v }); } finally { inPlace = false; }
     const totals = view.querySelector('[data-deal-totals]');
     if (totals) totals.textContent = CRM.network.dealTotals();
+    view.querySelectorAll('[data-lane-total]').forEach((x) => { x.textContent = CRM.network.laneTotal(x.dataset.laneTotal); });
   });
   view.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.dataset && e.target.dataset.deal) { e.preventDefault(); e.target.blur(); }
@@ -489,39 +519,53 @@
     if (again) again.focus();
   });
 
-  /* ---------- Bacheca: trascina e rilascia ---------- */
+  /* ---------- Trascina e rilascia: attività su un giorno o una colonna, opportunità su una fase ---------- */
 
-  let dragId = null;
+  let drag = null;
+  const dropZone = (e) => drag && e.target.closest(drag.kind === 'deal' ? '[data-drop-stage]' : '[data-drop-status], [data-drop-day]');
+  const clearOver = (keep) => view.querySelectorAll('.drop-over').forEach((c) => c !== keep && c.classList.remove('drop-over'));
   view.addEventListener('dragstart', (e) => {
-    const card = e.target.closest('[data-drag-task]');
+    const card = e.target.closest && e.target.closest('[data-drag-task], [data-drag-deal]');
     if (!card) return;
-    dragId = card.dataset.dragTask;
+    if (e.target.matches('input')) { e.preventDefault(); return; }
+    drag = card.dataset.dragDeal ? { kind: 'deal', id: card.dataset.dragDeal } : { kind: 'task', id: card.dataset.dragTask };
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', dragId);
-    card.classList.add('dragging');
+    e.dataTransfer.setData('text/plain', card.querySelector('a, .task-title')?.textContent || card.textContent.trim());
+    // La classe si aggiunge dopo: cambiare la pagina durante "dragstart" annulla il trascinamento in Chrome.
+    setTimeout(() => { if (drag) { card.classList.add('dragging'); view.classList.add(`dragging-${drag.kind}`); } });
   });
-  view.addEventListener('dragend', (e) => {
-    const card = e.target.closest('[data-drag-task]');
-    if (card) card.classList.remove('dragging');
-    view.querySelectorAll('.drop-over').forEach((c) => c.classList.remove('drop-over'));
-    dragId = null;
+  view.addEventListener('dragend', () => {
+    view.querySelectorAll('.dragging').forEach((c) => c.classList.remove('dragging'));
+    view.classList.remove('dragging-task', 'dragging-deal');
+    clearOver();
+    drag = null;
   });
   view.addEventListener('dragover', (e) => {
-    const col = e.target.closest('[data-drop-status]');
-    if (!col || !dragId) return;
+    const zone = dropZone(e);
+    clearOver(zone);
+    if (!zone) return;
     e.preventDefault();
-    view.querySelectorAll('.drop-over').forEach((c) => c !== col && c.classList.remove('drop-over'));
-    col.classList.add('drop-over');
+    zone.classList.add('drop-over');
   });
   view.addEventListener('drop', (e) => {
-    const col = e.target.closest('[data-drop-status]');
-    if (!col || !dragId) return;
+    const zone = dropZone(e);
+    if (!zone) return;
     e.preventDefault();
-    const t = store.get('tasks', dragId);
-    if (t && t.status !== col.dataset.dropStatus) {
-      store.save('tasks', { id: t.id, status: col.dataset.dropStatus });
-    }
+    const { kind, id } = drag;
+    drag = null;
+    view.classList.remove('dragging-task', 'dragging-deal');
+    if (kind === 'deal') { moveDeal(id, zone.dataset.dropStage); return; }
+    if (zone.dataset.dropDay) { CRM.home.setDue(id, zone.dataset.dropDay); return; }
+    const t = store.get('tasks', id);
+    if (t && t.status !== zone.dataset.dropStatus) store.save('tasks', { id, status: zone.dataset.dropStatus });
   });
+
+  function moveDeal(id, stage) {
+    const p = store.get('projects', id);
+    if (!p || p.stage === stage) return;
+    const { undo } = store.undoable(() => store.save('projects', { id, ...CRM.network.stagePatch(stage) }));
+    F.offerUndo(stage === 'Incarico' ? 'Opportunità vinta: ora è tra i progetti' : stage === 'Persa' ? 'Opportunità persa' : `Fase: ${stage}`, undo);
+  }
 
   /* ---------- Menu "Nuovo" ---------- */
 
@@ -538,49 +582,102 @@
     if (!e.target.closest('.search')) closeSearch();
   });
 
-  /* ---------- Ricerca globale ---------- */
+  /* ---------- Cerca o scrivi cosa fare ---------- */
 
   const searchInput = document.getElementById('global-search');
   const searchBox = document.getElementById('search-results');
+  const A = root.CRMAreas;
+  let draft = null;
+  let known = null; // nomi riconosciuti dalla scrittura rapida, ricalcolati quando cambiano i dati
+  store.subscribe(() => { known = null; });
+
+  function knownNames() {
+    if (known) return known;
+    const own = store.all('contacts').map((c) => [store.isLinkedInOnly(c) ? 1 : 0, { id: c.id, name: store.contactName(c) }]);
+    const live = (p) => (['done', 'archived'].includes(p.status) ? 1 : 0);
+    return (known = {
+      contacts: own.sort((a, b) => a[0] - b[0]).map(([, x]) => x),
+      projects: store.all('projects').slice().sort((a, b) => live(a) - live(b)).map(({ id, name }) => ({ id, name })),
+    });
+  }
 
   function closeSearch() {
     searchBox.hidden = true;
+    searchInput.setAttribute('aria-expanded', 'false');
+    searchInput.removeAttribute('aria-activedescendant');
+  }
+
+  function createItem() {
+    const p = draft.projectId && store.get('projects', draft.projectId);
+    const c = draft.contactId && store.get('contacts', draft.contactId);
+    const facts = [draft.due && U.fmtLongDate(draft.due).replace(/ \d{4}$/, ''), draft.priority === 'high' && 'priorità alta',
+      draft.status === 'waiting' && 'in attesa', p && p.name, c && store.contactName(c)].filter(Boolean);
+    return `<button type="button" class="sr-item sr-create" data-create>${UI.icon('plus')}<span>${U.esc(draft.title)}
+        <small>${facts.length ? facts.map((f) => `<b>${U.esc(f)}</b>`).join('') : 'Crea attività'}</small></span></button>`;
   }
 
   function renderSearch() {
     const q = searchInput.value;
-    if (!U.norm(q)) { closeSearch(); return; }
+    if (!U.norm(q)) {
+      searchBox.innerHTML = `<div class="sr-hint"><p>Scrivi un nome per cercare, oppure cosa devi fare:</p>
+        <p><kbd>chiama Rossi domani</kbd> <kbd>bozza statuto venerdì #progetto</kbd> <kbd>offerta entro il 12/1 !</kbd></p>
+        <p class="muted small">Con <strong>#</strong> scegli il progetto, con <strong>@</strong> la persona, con <strong>!</strong> la priorità alta. Se inizi con "aspetto" finisce tra le risposte in attesa.</p></div>`;
+      searchBox.hidden = document.activeElement !== searchInput;
+      return;
+    }
+    draft = root.CRMQuick.parse(q, knownNames());
     const r = store.search(q);
     const section = (title, items) => (items.length ? `<div class="sr-group"><h4>${title}</h4>${items.join('')}</div>` : '');
-    const html = section('Contatti', r.contacts.map((c) => `<a class="sr-item" href="#/contatti/${c.id}">${V.avatar(store.contactName(c), 'sm')}<span>${U.esc(store.contactName(c))}<small class="muted">${U.esc(c.company || c.email || '')}</small></span></a>`))
-      + section('Progetti', r.projects.map((p) => `<a class="sr-item" href="#/progetti/${p.id}">${UI.icon('folder')}<span>${U.esc(p.name)}<small class="muted">${U.esc([(root.CRMAreas.AREAS[root.CRMAreas.placeOf(p).area] || {}).label, p.stage || store.LABELS.projectStatus[p.status]].filter(Boolean).join(' · '))}</small></span></a>`))
-      + section('Attività', r.tasks.map((t) => `<button type="button" class="sr-item" data-action="edit-task" data-id="${t.id}">${UI.icon('check')}<span>${U.esc(t.title)}<small class="muted">${U.esc(store.LABELS.taskStatus[t.status])}${t.due ? ' · ' + U.esc(U.fmtDate(t.due)) : ''}</small></span></button>`));
-    searchBox.innerHTML = html || `<p class="sr-empty">Nessun risultato per "${U.esc(q)}"</p>`;
+    const found = section('Persone', r.contacts.map((c) => `<a class="sr-item" href="#/contatti/${c.id}">${V.avatar(store.contactName(c), 'sm')}<span>${U.esc(store.contactName(c))}<small>${U.esc(c.company || c.email || '')}</small></span></a>`))
+      + section('Progetti e opportunità', r.projects.map((p) => `<a class="sr-item" href="#/progetti/${p.id}">${UI.icon(A.isDeal(p) ? 'flag' : 'folder')}<span>${U.esc(p.name)}<small>${U.esc([(A.AREAS[A.placeOf(p).area] || {}).label, A.isDeal(p) ? p.stage : store.LABELS.projectStatus[p.status]].filter(Boolean).join(', '))}</small></span></a>`))
+      + section('Attività', r.tasks.map((t) => `<button type="button" class="sr-item" data-action="edit-task" data-id="${t.id}">${UI.icon('check')}<span>${U.esc(t.title)}<small>${U.esc(store.LABELS.taskStatus[t.status])}${t.due ? `, ${U.esc(U.relDate(t.due))}` : ''}</small></span></button>`))
+      + section('Diario', r.interactions.map((x) => `<button type="button" class="sr-item" data-action="edit-interaction" data-id="${x.id}">${UI.icon('book')}<span>${U.esc(x.summary.slice(0, 90))}<small>${U.esc(U.relDate(x.date))}</small></span></button>`));
+    // Se c'è una data, un progetto o una frase intera è una cosa da fare; una o due parole sono una ricerca.
+    const isTask = draft.title && (!found || draft.due || draft.projectId || draft.priority === 'high' || /[@]/.test(q) || q.trim().split(/\s+/).length > 3);
+    const make = draft.title ? `<div class="sr-group">${createItem()}</div>` : '';
+    searchBox.innerHTML = isTask ? make + found : found + make;
+    searchBox.querySelectorAll('.sr-item').forEach((x, i) => { x.id = `sr-${i}`; x.tabIndex = -1; });
     searchBox.hidden = false;
+    searchInput.setAttribute('aria-expanded', 'true');
+    mark(0);
   }
+
+  const items = () => [...searchBox.querySelectorAll('.sr-item')];
+  function mark(i) {
+    const all = items();
+    all.forEach((x, k) => x.classList.toggle('on', k === i));
+    if (!all[i]) return;
+    searchInput.setAttribute('aria-activedescendant', all[i].id);
+    all[i].scrollIntoView({ block: 'nearest' });
+  }
+
+  function createFromDraft() {
+    if (!draft || !draft.title) return;
+    const area = draft.projectId || !state.scope.area ? '' : A.areasIn(state.scope.area)[0];
+    const t = store.save('tasks', { ...draft, area, notes: '' });
+    UI.toast(t.due ? `Aggiunta per ${U.relDate(t.due)}` : 'Attività aggiunta', 'ok', { action: { label: 'Apri', run: () => F.task(t.id) } });
+  }
+
+  function leaveSearch() { searchInput.value = ''; draft = null; closeSearch(); searchInput.blur(); }
 
   searchInput.addEventListener('input', renderSearch);
   searchInput.addEventListener('focus', renderSearch);
   searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { searchInput.value = ''; closeSearch(); searchInput.blur(); }
-    if (e.key === 'Enter') {
-      const first = searchBox.querySelector('.sr-item');
-      if (first) { first.click(); searchInput.value = ''; closeSearch(); searchInput.blur(); }
+    const all = items();
+    const i = all.findIndex((x) => x.classList.contains('on'));
+    if (e.key === 'Escape') { leaveSearch(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!all.length) return;
+      e.preventDefault();
+      mark((i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length);
     }
-    if (e.key === 'ArrowDown') {
-      const first = searchBox.querySelector('.sr-item');
-      if (first) { e.preventDefault(); first.focus(); }
-    }
-  });
-  searchBox.addEventListener('keydown', (e) => {
-    const items = [...searchBox.querySelectorAll('.sr-item')];
-    const i = items.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); items[i + 1].focus(); }
-    if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? items[i - 1] : searchInput).focus(); }
-    if (e.key === 'Escape') { closeSearch(); searchInput.focus(); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (all[i]) all[i].click(); }
   });
   searchBox.addEventListener('click', (e) => {
-    if (e.target.closest('.sr-item')) { searchInput.value = ''; closeSearch(); }
+    const item = e.target.closest('.sr-item');
+    if (!item) return;
+    if (item.dataset.create !== undefined) createFromDraft();
+    leaveSearch();
   });
 
   /* ---------- Scorciatoie da tastiera ---------- */
@@ -593,6 +690,12 @@
         && CRM.lastUndo && Date.now() < CRM.lastUndo.expires && !document.body.classList.contains('modal-open')) {
       e.preventDefault();
       CRM.lastUndo.run();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k' && !document.body.classList.contains('modal-open')) {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -692,9 +795,7 @@
   const storageNote = document.getElementById('storage-note');
 
   function updateIndicator(st) {
-    storageNote.textContent = st.state === 'off'
-      ? 'I dati restano in questo browser.'
-      : 'Dati sincronizzati con GitHub.';
+    storageNote.title = st.state === 'off' ? 'I dati restano in questo browser' : 'Dati sincronizzati con GitHub';
     indicator.hidden = st.state === 'off';
     if (indicator.hidden) return;
     const [label, tone] = CRM.SYNC_STATE[st.state] || CRM.SYNC_STATE.idle;
