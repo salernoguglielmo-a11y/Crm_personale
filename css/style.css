@@ -85,6 +85,7 @@ code, kbd {
 .muted { color: var(--text-2); }
 .small { font-size: .85rem; }
 .prewrap { white-space: pre-wrap; margin: 0; }
+.prewrap, .tl-text, .plan-notes, .plan-task h3 { overflow-wrap: anywhere; }
 .danger-text { color: var(--danger); }
 .sr-only, .skip:not(:focus) {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
@@ -819,9 +820,11 @@ body:has(.bulk-bar) .view { padding-bottom: 120px; }
 .wk-dots, .wk-picked { display: none; }
 .wk-items { display: grid; gap: 4px; }
 .wk-item {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 100%; padding: 3px 7px 4px; border: 1px solid transparent; border-radius: 5px;
+  display: block; width: 100%; padding: 3px 7px 4px; border: 1px solid transparent; border-radius: 5px;
   background: var(--c-soft, var(--accent-soft)); color: var(--c, var(--text)); font: inherit; font-size: .79rem; font-weight: 580; font-stretch: 94%; line-height: 1.25; text-align: left; cursor: pointer;
 }
+/* Il taglio a due righe sta sul testo: sul riquadro, la terza riga spunterebbe nel margine. */
+.wk-item > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .wk-item:hover { border-color: currentColor; text-decoration: none; }
 .wk-item.is-waiting { background: none; border: 1px dashed var(--c, var(--border-strong)); }
 .wk-item.is-late { background: var(--danger-soft); color: var(--danger); border-style: solid; border-color: transparent; }

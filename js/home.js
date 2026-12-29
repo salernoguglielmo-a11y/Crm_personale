@@ -60,13 +60,13 @@
     const items = tasks.filter((t) => (iso === today ? t.due && t.due <= today : t.due === iso))
       .map((t) => `<button type="button" class="wk-item ${areaClass(s.taskPlace(t))} ${t.status === 'waiting' ? 'is-waiting' : ''} ${t.due < today ? 'is-late' : ''}"
           draggable="true" data-drag-task="${t.id}" data-action="edit-task" data-id="${t.id}"
-          title="${esc(`${t.status === 'waiting' ? 'In attesa: ' : ''}${t.title}${t.due < today ? ` (scaduta ${U.relDate(t.due)})` : ''}`)}">${esc(t.title)}</button>`);
+          title="${esc(`${t.status === 'waiting' ? 'In attesa: ' : ''}${t.title}${t.due < today ? ` (scaduta ${U.relDate(t.due)})` : ''}`)}"><span>${esc(t.title)}</span></button>`);
     s.all('projects').filter((p) => p.dueDate === iso && p.status === 'active' && p.stage !== 'Persa' && inScope('projects', p))
-      .forEach((p) => items.unshift(`<a class="wk-item is-deadline ${areaClass(A.placeOf(p))}" href="#/progetti/${p.id}" title="Scadenza: ${esc(p.name)}">${icon('flag')}${esc(p.name)}</a>`));
+      .forEach((p) => items.unshift(`<a class="wk-item is-deadline ${areaClass(A.placeOf(p))}" href="#/progetti/${p.id}" title="Scadenza: ${esc(p.name)}"><span>${icon('flag')}${esc(p.name)}</span></a>`));
     people().filter((x) => (iso === today ? x.due <= today : x.due === iso))
-      .forEach(({ contact: c }) => items.push(`<a class="wk-item is-person" href="#/contatti/${c.id}" data-preview="${esc(c.id)}">${icon('phone')}${esc(s.contactName(c))}</a>`));
+      .forEach(({ contact: c }) => items.push(`<a class="wk-item is-person" href="#/contatti/${c.id}" data-preview="${esc(c.id)}"><span>${icon('phone')}${esc(s.contactName(c))}</span></a>`));
     if (!scope().area) {
-      s.upcomingBirthdays(iso, 0).forEach(({ contact: c }) => items.push(`<a class="wk-item is-person" href="#/contatti/${c.id}" data-preview="${esc(c.id)}">${icon('gift')}${esc(s.contactName(c))}</a>`));
+      s.upcomingBirthdays(iso, 0).forEach(({ contact: c }) => items.push(`<a class="wk-item is-person" href="#/contatti/${c.id}" data-preview="${esc(c.id)}"><span>${icon('gift')}${esc(s.contactName(c))}</span></a>`));
     }
     return items;
   }

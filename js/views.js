@@ -128,8 +128,9 @@
   function whenButton(t) {
     const days = t.due ? U.daysBetween(U.today(), t.due) : null;
     const cls = days === null ? 'is-empty' : days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 3 ? 'soon' : '';
+    const label = !t.due ? 'Quando?' : days >= 7 && days < 180 ? U.fmtDate(t.due, false) : U.relDate(t.due);
     return `<button type="button" class="when ${cls}" data-action="when" data-id="${t.id}" aria-haspopup="dialog"
-        title="${t.due ? `${esc(U.fmtDate(t.due))}: cambia data` : 'Scegli quando'}">${t.due ? esc(U.relDate(t.due)) : 'Quando?'}</button>`;
+        title="${t.due ? `${esc(U.fmtDate(t.due))}: cambia data` : 'Scegli quando'}">${esc(label)}</button>`;
   }
 
   /** Riga di un'attività. Il colore della casella è quello dell'ambito. lead e tool aggiungono un dettaglio e un'azione. */
