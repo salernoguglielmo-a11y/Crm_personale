@@ -161,7 +161,7 @@
       const nT = tasks.filter((t) => s.inArea('tasks', t, k)).length;
       return `<tr class="area-${k}"><th scope="row"><button type="button" data-action="set-area" data-area="${k}">${esc(a.label)}</button></th>
           ${cell(k, mineP, '#/progetti', `${a.label}: ${plural(mineP, 'progetto', 'progetti')}`)}
-          ${deals ? cell(k, deals.n, '#/opportunita', `${a.label}: ${plural(deals.n, 'opportunità', 'opportunità')}`) : '<td class="muted">–</td>'}
+          ${deals ? cell(k, `${deals.n}<small>${deals.value}</small>`, '#/opportunita', `${a.label}: ${plural(deals.n, 'opportunità', 'opportunità')} per ${deals.value}`) : '<td class="muted">–</td>'}
           ${cell(k, nT, '#/attivita', `${a.label}: ${plural(nT, 'attività', 'attività')}`)}</tr>`;
     });
     return `<table class="area-table"><thead><tr><td></td><th scope="col">Progetti</th><th scope="col">Opportunità</th><th scope="col">Attività</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
