@@ -1,9 +1,9 @@
 /* CRM Personale — service worker: rende l'app utilizzabile anche offline.
  * Strategia "rete prima, poi cache": online si usa sempre la versione più recente. */
-const CACHE = 'crm-personale-v9';
+const CACHE = 'crm-personale-v10';
 const ASSETS = [
-  './', 'index.html', 'css/style.css?v=9', 'manifest.webmanifest', 'icons/icon.svg',
-  'js/utils.js?v=9', 'js/areas.js?v=9', 'js/store.js?v=9', 'js/ui.js?v=9', 'js/forms.js?v=9', 'js/views.js?v=9', 'js/sync.js?v=9', 'js/network.js?v=9', 'js/app.js?v=9',
+  './', 'index.html', 'css/style.css?v=10', 'manifest.webmanifest', 'icons/icon.svg', 'fonts/archivo.woff2',
+  'js/utils.js?v=10', 'js/areas.js?v=10', 'js/quick.js?v=10', 'js/store.js?v=10', 'js/ui.js?v=10', 'js/forms.js?v=10', 'js/views.js?v=10', 'js/sync.js?v=10', 'js/network.js?v=10', 'js/home.js?v=10', 'js/app.js?v=10',
 ];
 
 self.addEventListener('install', (event) => {
