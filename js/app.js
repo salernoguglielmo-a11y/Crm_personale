@@ -265,6 +265,8 @@
       const again = document.getElementById(`tab-${el.dataset.tab}`);
       if (again) again.focus({ preventScroll: true });
     },
+    news: (el) => CRM.home.answer(el.dataset.id, !!el.dataset.yes),
+    'news-all': () => { CRM.home.state.news = !CRM.home.state.news; render(true); },
     'home-all': () => { CRM.home.state.all = !CRM.home.state.all; render(true); },
     'new-project': (el) => F.project(null, el.dataset.area ? { place: el.dataset.area } : {}),
     'edit-project': (el) => F.project(el.dataset.id),
@@ -807,12 +809,33 @@
     indicator.setAttribute('aria-label', indicator.title);
   }
 
+  /* ---------- Novità dalle mail ---------- */
+
+  const NEWS_KEY = `${CRM.STORAGE_KEY}:novita`;
+  CRM.novita = { file: null };
+  try { CRM.novita.file = JSON.parse(storage.getItem(NEWS_KEY) || 'null'); } catch (e) { /* si rilegge alla prossima sincronizzazione */ }
+  let newsAt = 0;
+  /** Dopo ogni sincronizzazione riuscita: i dati sono già allineati, quindi le proposte si valutano su quelli veri. */
+  async function readNews() {
+    if (Date.now() - newsAt < 20000) return;
+    newsAt = Date.now();
+    try {
+      const file = await sync.readBeside('novita.json');
+      if (!file || !Array.isArray(file.items)) return;
+      const changed = JSON.stringify(file) !== JSON.stringify(CRM.novita.file);
+      CRM.novita.file = file;
+      storage.setItem(NEWS_KEY, JSON.stringify(file));
+      if (!root.CRMNovita.record(store, file) && changed && current.page === 'dashboard') render(true);
+    } catch (err) { console.warn('Novità non lette', err); }
+  }
+
   let lastShownState = sync.status.state;
   sync.subscribe((st) => {
     updateIndicator(st);
     const settled = !['syncing', 'pending'].includes(st.state);
     if (settled && (current.page === 'data' || current.page === 'dashboard') && lastShownState !== st.state) render(true);
     if (settled) lastShownState = st.state;
+    if (st.state === 'ok') readNews();
   });
   updateIndicator(sync.status);
 

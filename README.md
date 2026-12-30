@@ -9,6 +9,7 @@ Si può usare dal computer e dal telefono (installabile come app) e funziona anc
 | Sezione | A cosa serve |
 | --- | --- |
 | **Home** | La **settimana** giorno per giorno, poi quattro code: **Tocca a te**, **Aspetti risposta** (da quanti giorni, con il sollecito già scritto), **Da sbloccare** (progetti senza prossimo passo o fermi da due settimane) e **Da risentire**. "Dai una data" passa in rassegna le attività senza data una alla volta. |
+| **Novità dalle mail** | Un agente legge posta e calendario e propone gli aggiornamenti in `novita.json`, accanto al file dei dati. L'app annota da sola i fatti nel diario e chiede un sì o un no per tutto il resto (attività, fasi, contatti, opportunità). L'agente non modifica mai i dati. |
 | **Scrittura rapida** | Nella barra in alto si cerca o si scrive cosa fare: "chiama Rossi domani #progetto !" diventa un'attività con data, progetto e priorità. `@nome` collega la persona; se inizia con "aspetto" va tra le attese. Le regole sono in `js/quick.js` e funzionano anche offline. |
 | **Contatti** | Rubrica con categoria, tag, recapiti (link diretti a email, telefono e WhatsApp), note. Ogni scheda mostra attività, progetti e cronologia delle interazioni con quella persona. |
 | **Gruppi e navigazione** | L'elenco si può raggruppare per categoria, azienda, tag, città, iniziale, follow-up o data dell'ultimo contatto, con gruppi comprimibili e selezionabili in blocco; i pulsanti delle categorie mostrano quanti contatti ci sono in ciascuna. Nella scheda di un contatto le frecce (o i tasti <kbd>←</kbd> <kbd>→</kbd>, o uno scorrimento del dito sul telefono) passano al precedente o al successivo, nello stesso ordine e con gli stessi filtri dell'elenco. |
@@ -115,6 +116,8 @@ js/ui.js              icone, finestre modali, moduli, notifiche
 js/forms.js           moduli per contatti, attività, progetti, interazioni
 js/views.js           pagine dell'app
 js/network.js         opportunità, aziende, import LinkedIn
+js/novita.js          controllo ed esecuzione delle proposte dell'agente
+agente/crm.js         strumento dell'agente: legge i dati e scrive solo novita.json
 js/home.js            Home, date, pianificazione e solleciti
 js/sync.js            sincronizzazione con un repository GitHub privato
 js/app.js             avvio, navigazione, eventi, ricerca, scorciatoie
