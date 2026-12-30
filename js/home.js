@@ -102,6 +102,48 @@
       </section>`;
   }
 
+  /* ---------- Novità dalle mail ---------- */
+
+  const NEWS = 3;
+  const place = (p) => (p ? areaClass(A.placeOf(p)) : '');
+
+  /** Fin dove è stata letta ogni casella: se una resta indietro lo si dice, così il silenzio non sembra assenza di novità. */
+  function newsStatus(file) {
+    const box = file.caselle || {};
+    const when = (iso) => { const d = new Date(iso); return `${U.relDate(U.toISO(d))}${U.toISO(d) === U.today() ? ` alle ${d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : ''}`; };
+    const old = (iso) => !iso || U.daysBetween(U.toISO(new Date(iso)), U.today()) >= 2;
+    const main = box.info ? `Mail lette ${when(box.info)}` : 'Mail non ancora lette';
+    const late = old(box.gsalerno) ? `<span class="since">g.salerno@ ${box.gsalerno ? `letta ${when(box.gsalerno)}` : 'non ancora letta'}: serve Chrome aperto</span>` : '';
+    return `<span class="${old(box.info) ? 'since is-long' : ''}">${main}</span>${late}`;
+  }
+
+  function newsRow(x) {
+    const d = root.CRMNovita.describe(S(), x);
+    const src = x.source;
+    const label = `${src.box === 'calendario' ? 'calendario' : 'mail'}: ${src.from}, ${U.fmtDate(src.date, false)}`;
+    return `<li class="task ${place(d.project)}"><div class="task-main"><p class="news-what"><strong>${esc(d.verb)}</strong> ${esc(d.what)}</p>
+        <div class="row-sub">${d.due ? `<span class="due">${esc(U.fmtLongDate(d.due).replace(/ \d{4}$/, ''))}</span>` : ''}${d.project ? `<a class="row-project" href="#/progetti/${esc(d.project.id)}">${esc(d.project.name)}</a>` : ''}
+          ${src.url ? `<a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : `<span>${esc(label)}</span>`}</div></div>
+      <div class="news-answer"><button type="button" class="btn small primary" data-action="news" data-yes="1" data-id="${esc(x.id)}" aria-label="Sì: ${esc(d.verb)} ${esc(d.what)}">Sì</button>
+        <button type="button" class="btn small" data-action="news" data-yes="" data-id="${esc(x.id)}" aria-label="No: ${esc(d.verb)} ${esc(d.what)}">No</button></div></li>`;
+  }
+
+  function news() {
+    const file = CRM.novita && CRM.novita.file;
+    if (!file) return '';
+    const list = root.CRMNovita.pending(S(), file);
+    if (!list.length) return `<p class="news-status">${newsStatus(file)}<span>Niente da confermare</span></p>`;
+    return `<section class="news" aria-label="Novità da confermare"><div class="news-head"><h2>Novità da confermare <span class="n">${list.length}</span></h2><p class="news-status">${newsStatus(file)}</p></div>
+      <ul class="tasks">${(st.news ? list : list.slice(0, NEWS)).map(newsRow).join('')}</ul>
+      ${list.length > NEWS ? `<button type="button" class="link queue-more" data-action="news-all">${st.news ? 'Mostra meno' : `Vedi tutte (${list.length})`}</button>` : ''}</section>`;
+  }
+
+  function answer(id, yes) {
+    const x = CRM.novita.file.items.find((i) => i.id === id);
+    const undo = x && root.CRMNovita.decide(S(), x, yes);
+    if (undo) CRM.forms.offerUndo(yes ? 'Fatto' : 'Scartata', undo);
+  }
+
   /* ---------- Code di lavoro ---------- */
 
   function waitingRow({ t, since }) {
@@ -190,6 +232,7 @@
       ${V.backupBanner()}
       ${orphans ? `<div class="banner banner-info">${icon('folder')}<p><strong>${plural(orphans, 'progetto senza ambito', 'progetti senza ambito')}.</strong> Finché non lo indichi compaiono solo in "Tutto".</p><a class="btn small" href="#/progetti">Assegna</a></div>` : ''}
       ${week(tasks)}
+      ${news()}
       <div class="home-grid">${queue(tasks)}<aside class="home-side">${area ? '' : areaTable(tasks)}${projectSteps()}</aside></div>
       <p class="home-links"><a href="#/diario">Diario</a><a href="#/aziende">Aziende</a><a href="#/dati">Dati e sincronizzazione</a></p>`;
   }
@@ -399,5 +442,5 @@
     CRM.forms.task(null, { title: p.nextAction, projectId: id, contactId: p.contactIds[0] || '', due: '' });
   }
 
-  CRM.home = { render, state: st, openWhen, closeWhen, setDue, plan, nudge, adoptStep };
+  CRM.home = { render, answer, state: st, openWhen, closeWhen, setDue, plan, nudge, adoptStep };
 })(window);

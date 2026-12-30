@@ -135,6 +135,14 @@
       }
     }
 
+    /** Legge un altro file JSON accanto ai dati (per esempio le novità dalle mail). null se non c'è. */
+    async function readBeside(name) {
+      if (!settings) return null;
+      const dir = settings.path.includes('/') ? settings.path.replace(/[^/]*$/, '') : '';
+      const r = await readRemote({ ...settings, path: dir + name });
+      return r && r.data;
+    }
+
     async function writeRemote(cfg, text, sha) {
       const body = { message: `CRM: aggiornamento da ${cfg.device || 'dispositivo'}`, content: b64encode(text) };
       if (sha) body.sha = sha;
@@ -325,6 +333,7 @@
       connect,
       disconnect,
       onLocalChange,
+      readBeside,
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
       isConfigured: () => !!settings,
       hasPendingChanges: () => status.state === 'pending',

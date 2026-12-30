@@ -9,7 +9,8 @@
 
   const STORAGE_KEY = 'crm-personale';
   const SCHEMA_VERSION = 1;
-  const COLLECTIONS = ['contacts', 'tasks', 'projects', 'interactions'];
+  // decisions: risposte date alle proposte dell'agente (js/novita.js), { id, yes }.
+  const COLLECTIONS = ['contacts', 'tasks', 'projects', 'interactions', 'decisions'];
 
   const LABELS = {
     taskStatus: { todo: 'Da fare', doing: 'In corso', waiting: 'In attesa', done: 'Fatto' },
@@ -56,6 +57,7 @@
       tasks: [],
       projects: [],
       interactions: [],
+      decisions: [],
       deleted: {}, // id -> data di eliminazione: serve alla sincronizzazione per propagare le eliminazioni
       meta: { createdAt: new Date().toISOString(), lastBackupAt: null },
     };
@@ -127,6 +129,9 @@
     /* ---------- CRUD ---------- */
 
     function all(coll) { return db[coll]; }
+
+    /** true se l'elemento è stato eliminato, qui o su un altro dispositivo. */
+    const wasDeleted = (id) => !!db.deleted[id];
 
     function get(coll, id) { return db[coll].find((x) => x.id === id) || null; }
 
@@ -631,7 +636,7 @@
     }
 
     function isEmpty() {
-      return COLLECTIONS.every((c) => db[c].length === 0);
+      return COLLECTIONS.every((c) => c === 'decisions' || db[c].length === 0);
     }
 
     function counts() {
@@ -806,6 +811,7 @@
 
     return {
       LABELS, subscribe, all, get, save, remove, removeMany, updateMany, undoable, restore, removalImpact,
+      wasDeleted,
       findDuplicates, markDistinct, mergeContacts, groupContacts, GROUP_BY, logInteraction, mergeData, syncPayload, matchesPayload,
       contactName, sortContacts, interactionsFor, lastInteractionDate, followUpOf, followUps,
       tasksFor, compareTasks, projectStats, projectPulse, waitingSince, projectsOfContact, upcomingBirthdays, allTags, search,
